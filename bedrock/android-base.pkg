@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "android-base"
 description = "Core system binaries, libraries and configuration from the GSI"
-license     = "Apache-2.0"
+license     = "GPL-3.0-or-later"
 
 # Grabbed from the trusted AOSP GSI (source 'gsi:$version').
 # This is the same content for every Android version, so a single id = "*"

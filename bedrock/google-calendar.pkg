@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "google-calendar"
 description = "Google Calendar (app and sync provider) from the GMS GSI"
-license     = "Apache-2.0"
+license     = "GPL-3.0-or-later"
 
 # Include globs cover the app-name variants GMS GSIs have used over the years.
 

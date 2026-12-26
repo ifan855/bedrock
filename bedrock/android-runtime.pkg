@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "android-runtime"
 description = "ART runtime: libart, dex2oat, app_process (and the ART APEX on 12+)"
-license     = "Apache-2.0"
+license     = "GPL-3.0-or-later"
 
 # The shape of ART changed across releases:
 #   8-11 : libart* / dex2oat / app_process live in /system/lib{,64} and /system/bin

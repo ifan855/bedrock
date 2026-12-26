@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "aosp-systemui"
 description = "AOSP SystemUI (status bar, notifications, recents)"
-license     = "Apache-2.0"
+license     = "GPL-3.0-or-later"
 
 # Moved from /system/priv-app to system_ext in Android 10.
 

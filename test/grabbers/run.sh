@@ -55,9 +55,11 @@ if GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree bash "$GSI" 2>&1; th
   else echo "  FAIL: content mismatch"; FAIL=1; fi
   if command -v getfattr >/dev/null 2>&1; then
     WANT_LABEL="u:object_r:system_file:s0"
-    ORIG="$(getfattr -n security.selinux --only-values "$FIX/bin/init" 2>/dev/null | tr -d '\n')"
+    # getfattr exits nonzero when the attribute is absent; under pipefail+set -e
+    # that would kill the script silently, so fold it into the pipeline instead.
+    ORIG="$( (getfattr -n security.selinux --only-values "$FIX/bin/init" 2>/dev/null || true) | tr -d '\n')"
     if [ "$ORIG" = "$WANT_LABEL" ]; then
-      LBL="$(getfattr -n security.selinux --only-values "$OUT/system/bin/init" 2>/dev/null | tr -d '\n')"
+      LBL="$( (getfattr -n security.selinux --only-values "$OUT/system/bin/init" 2>/dev/null || true) | tr -d '\n')"
       if [ "$LBL" = "$WANT_LABEL" ]; then echo "  PASS: SELinux label preserved"
       else echo "  FAIL: SELinux label lost ('$LBL')"; FAIL=1; fi
     else

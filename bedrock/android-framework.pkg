@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "android-framework"
 description = "Android framework jars (boot classpath) from the GSI"
-license     = "Apache-2.0"
+license     = "GPL-3.0-or-later"
 
 # /system/framework holds the boot classpath jars and their odex files.
 

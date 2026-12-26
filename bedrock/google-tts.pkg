@@ -1,0 +1,27 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "google-tts"
+description = "Speech Services by Google (text-to-speech engine) from the GMS GSI"
+license     = "GPL-3.0-or-later"
+
+# AOSP GSIs ship no usable TTS engine; Google's (com.google.android.tts) is
+# the standard replacement and what TalkBack, navigation and screen readers
+# expect. The directory name varies by GSI generation (GoogleTTS vs
+# SpeechServicesByGoogle), so both are covered, and the grab is optional —
+# it skips cleanly when the source GSI has neither.
+
+[[version]]
+id      = "*"
+depends = ["google-framework@$version"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+args         = { optional = true }
+include      = ["priv-app/GoogleTTS*", "app/GoogleTTS*", "priv-app/SpeechServicesByGoogle*", "app/SpeechServicesByGoogle*"]

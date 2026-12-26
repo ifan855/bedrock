@@ -1,0 +1,27 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "google-contacts"
+description = "Google Contacts (app and contacts sync adapter) from the GMS GSI"
+license     = "GPL-3.0-or-later"
+
+# Same app-name-variant tolerance as google-calendar. The contacts sync
+# adapter (com.google.android.syncadapters.contacts) is what keeps Google
+# account contacts syncing on an AOSP base — without it the app is a shell.
+# Marked optional: older GMS GSI generations do not ship the Google app,
+# and an AOSP Contacts is present in that case anyway.
+
+[[version]]
+id      = "*"
+depends = ["google-framework@$version"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+args         = { optional = true }
+include      = ["priv-app/GoogleContacts*", "app/GoogleContacts*", "priv-app/GoogleContactsSyncAdapter*", "app/GoogleContactsSyncAdapter*"]

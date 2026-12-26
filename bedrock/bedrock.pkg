@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "bedrock"
 description = "bedrock system-image composer (bedrock.sh)"
-license     = "Apache-2.0"
+license     = "GPL-3.0-or-later"
 
 [[version]]
 id      = "0.1.0"

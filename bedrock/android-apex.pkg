@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "android-apex"
 description = "Updatable APEX modules shipped in the GSI (10+); empty on 8/9"
-license     = "Apache-2.0"
+license     = "GPL-3.0-or-later"
 
 # Versions 8 and 9 declare no grabs: those releases have no APEX directory.
 

@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "aosp-launcher"
 description = "AOSP home screen (Launcher3 / Launcher3QuickStep)"
-license     = "Apache-2.0"
+license     = "GPL-3.0-or-later"
 
 # Grabbed as a tree with a Launcher3* include so any variant the GSI ships
 # (Launcher3, Launcher3QuickStep, Launcher3Go) is picked up.

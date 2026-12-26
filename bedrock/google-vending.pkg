@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "google-vending"
 description = "Google Play Store (com.android.vending)"
-license     = "Apache-2.0"
+license     = "GPL-3.0-or-later"
 
 [[version]]
 id      = "*"

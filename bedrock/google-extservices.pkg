@@ -1,0 +1,26 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "google-extservices"
+description = "Google extension services (GoogleExtServices, GoogleExtShared) required by Play Services"
+license     = "GPL-3.0-or-later"
+
+# GMS infrastructure, not user-facing apps: com.google.android.ext.services
+# carries the extension points Play Services registers against (notification
+# ranking, assistant bindings), and com.google.android.ext.shared backs the
+# shared extension machinery. Both are priv-apps on MindTheGapps-style GMS
+# GSIs; without them GmsCore misbehaves on an AOSP base.
+
+[[version]]
+id      = "*"
+depends = ["google-framework@$version"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "oneshot"
+include      = ["priv-app/GoogleExtServices*", "app/GoogleExtServices*", "priv-app/GoogleExtShared*", "app/GoogleExtShared*"]
