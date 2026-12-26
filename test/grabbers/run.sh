@@ -72,33 +72,46 @@ fi
 
 echo "-- cached GSI reused (no re-download)"
 rm -rf "$OUT"; mkdir -p "$OUT"
-if GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree bash "$GSI" 2>&1 | grep -q "using cached GSI"; then
+# NB: do not pipe into `grep -q`: it exits on the first match and the grabber's
+# remaining stderr then dies of SIGPIPE, which pipefail turns into a failure.
+GLOG="$WORK/cache-hit.log"
+if GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree bash "$GSI" >"$GLOG" 2>&1 \
+   && grep -q "using cached GSI" "$GLOG"; then
   echo "  PASS: cache hit"
-else echo "  FAIL: no cache hit"; FAIL=1; fi
+else
+  echo "  FAIL: no cache hit"; sed 's/^/    /' "$GLOG"; FAIL=1
+fi
 
 echo "-- unpinned source refused"
 rm -rf "$OUT"; mkdir -p "$OUT"
-if SOURCE_SHA256="" GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree bash "$GSI" >/dev/null 2>&1; then
-  echo "  FAIL: unpinned source accepted"; FAIL=1
+GLOG="$WORK/unpinned.log"
+if SOURCE_SHA256="" GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree bash "$GSI" >"$GLOG" 2>&1; then
+  echo "  FAIL: unpinned source accepted"; sed 's/^/    /' "$GLOG"; FAIL=1
 else
   echo "  PASS: unpinned source refused"
 fi
 
 echo "-- optional grab skips cleanly"
 rm -rf "$OUT"; mkdir -p "$OUT"
+GLOG="$WORK/optional.log"
 if SOURCE_SHA256="$SHA" GRAB_FROM=/system/does-not-exist GRAB_TO=/system/x GRAB_MODE=file GRAB_ARGS='{"optional": true}' \
-   bash "$GSI" >/dev/null 2>&1; then
+   bash "$GSI" >"$GLOG" 2>&1; then
   echo "  PASS: optional grab skipped"
-else echo "  FAIL: optional grab failed"; FAIL=1; fi
+else
+  echo "  FAIL: optional grab failed"; sed 's/^/    /' "$GLOG"; FAIL=1
+fi
 
 echo "-- include filter"
 rm -rf "$OUT"; mkdir -p "$OUT"
+GLOG="$WORK/include.log"
 if SOURCE_SHA256="$SHA" GRAB_FROM=/system/etc GRAB_TO=/system/etc GRAB_MODE=tree GRAB_INCLUDE='build.prop' \
-   bash "$GSI" >/dev/null 2>&1; then
+   bash "$GSI" >"$GLOG" 2>&1; then
   if [ -f "$OUT/system/etc/build.prop" ] && [ ! -e "$OUT/system/etc/extra.conf" ]; then
     echo "  PASS: include filter kept only build.prop"
   else echo "  FAIL: include filter"; FAIL=1; fi
-else echo "  FAIL: include-filter grab failed"; FAIL=1; fi
+else
+  echo "  FAIL: include-filter grab failed"; sed 's/^/    /' "$GLOG"; FAIL=1
+fi
 
 echo
 if [ "$FAIL" = 0 ]; then echo "test/grabbers: ALL PASS"; else echo "test/grabbers: FAILURES"; exit 1; fi

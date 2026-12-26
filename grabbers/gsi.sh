@@ -43,7 +43,10 @@ GRAB_TO="${GRAB_TO:?GRAB_TO missing}"
 GRAB_MODE="${GRAB_MODE:-${GRAB_TYPE:-tree}}"
 GRAB_INCLUDE="${GRAB_INCLUDE:-}"
 GRAB_EXCLUDE="${GRAB_EXCLUDE:-}"
-GRAB_ARGS="${GRAB_ARGS:-{}}"
+# NB: "${GRAB_ARGS:-{}}" would corrupt a caller-provided object — bash parses
+# it as "${GRAB_ARGS:-{" plus a literal "}", doubling the closing brace.
+GRAB_ARGS="${GRAB_ARGS:-}"
+[ -n "$GRAB_ARGS" ] || GRAB_ARGS='{}'
 ANDROID_VERSION="${ANDROID_VERSION:-unknown}"
 OUT="${OUT:?OUT missing}"
 CACHE="${CACHE:?CACHE missing}"
