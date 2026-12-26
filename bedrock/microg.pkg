@@ -1,0 +1,212 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "microg"
+description = "microG Services + FakeStore (open Play Services reimplementation)"
+license     = "Apache-2.0"
+
+# APKs are pinned to the microG v0.3.19.252432 release with sha256.
+# lazily_tracked: both APKs are installed to /data by the flasher (pm install)
+# and tracking is dropped if the user uninstalls them. Requires Android 10+.
+# Full functionality on non-rooted devices needs signature spoofing; see
+# docs/install-modes.md.
+
+[[version]]
+id      = "10"
+depends = ["android@10"]
+compat  = { framework_min = 10, framework_max = 18 }
+conflicts = ["google"]
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk", sha256 = "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390" }
+from         = "com.google.android.gms-252432038.apk"
+to           = "/data/app/microg/GmsCore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.google.android.gms" }
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk", sha256 = "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e" }
+from         = "com.android.vending-85222538.apk"
+to           = "/data/app/microg/FakeStore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.android.vending" }
+
+[[version]]
+id      = "11"
+depends = ["android@11"]
+compat  = { framework_min = 10, framework_max = 18 }
+conflicts = ["google"]
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk", sha256 = "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390" }
+from         = "com.google.android.gms-252432038.apk"
+to           = "/data/app/microg/GmsCore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.google.android.gms" }
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk", sha256 = "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e" }
+from         = "com.android.vending-85222538.apk"
+to           = "/data/app/microg/FakeStore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.android.vending" }
+
+[[version]]
+id      = "12"
+depends = ["android@12"]
+compat  = { framework_min = 10, framework_max = 18 }
+conflicts = ["google"]
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk", sha256 = "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390" }
+from         = "com.google.android.gms-252432038.apk"
+to           = "/data/app/microg/GmsCore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.google.android.gms" }
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk", sha256 = "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e" }
+from         = "com.android.vending-85222538.apk"
+to           = "/data/app/microg/FakeStore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.android.vending" }
+
+[[version]]
+id      = "13"
+depends = ["android@13"]
+compat  = { framework_min = 10, framework_max = 18 }
+conflicts = ["google"]
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk", sha256 = "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390" }
+from         = "com.google.android.gms-252432038.apk"
+to           = "/data/app/microg/GmsCore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.google.android.gms" }
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk", sha256 = "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e" }
+from         = "com.android.vending-85222538.apk"
+to           = "/data/app/microg/FakeStore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.android.vending" }
+
+[[version]]
+id      = "14"
+depends = ["android@14"]
+compat  = { framework_min = 10, framework_max = 18 }
+conflicts = ["google"]
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk", sha256 = "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390" }
+from         = "com.google.android.gms-252432038.apk"
+to           = "/data/app/microg/GmsCore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.google.android.gms" }
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk", sha256 = "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e" }
+from         = "com.android.vending-85222538.apk"
+to           = "/data/app/microg/FakeStore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.android.vending" }
+
+[[version]]
+id      = "15"
+depends = ["android@15"]
+compat  = { framework_min = 10, framework_max = 18 }
+conflicts = ["google"]
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk", sha256 = "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390" }
+from         = "com.google.android.gms-252432038.apk"
+to           = "/data/app/microg/GmsCore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.google.android.gms" }
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk", sha256 = "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e" }
+from         = "com.android.vending-85222538.apk"
+to           = "/data/app/microg/FakeStore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.android.vending" }
+
+[[version]]
+id      = "16"
+depends = ["android@16"]
+compat  = { framework_min = 10, framework_max = 18 }
+conflicts = ["google"]
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk", sha256 = "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390" }
+from         = "com.google.android.gms-252432038.apk"
+to           = "/data/app/microg/GmsCore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.google.android.gms" }
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk", sha256 = "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e" }
+from         = "com.android.vending-85222538.apk"
+to           = "/data/app/microg/FakeStore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.android.vending" }
+
+[[version]]
+id      = "17"
+depends = ["android@17"]
+compat  = { framework_min = 10, framework_max = 18 }
+conflicts = ["google"]
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk", sha256 = "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390" }
+from         = "com.google.android.gms-252432038.apk"
+to           = "/data/app/microg/GmsCore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.google.android.gms" }
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk", sha256 = "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e" }
+from         = "com.android.vending-85222538.apk"
+to           = "/data/app/microg/FakeStore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.android.vending" }
+
+[[version]]
+id      = "18"
+depends = ["android@18"]
+compat  = { framework_min = 10, framework_max = 18 }
+conflicts = ["google"]
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk", sha256 = "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390" }
+from         = "com.google.android.gms-252432038.apk"
+to           = "/data/app/microg/GmsCore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.google.android.gms" }
+
+[[version.grab]]
+source       = { kind = "apk", url = "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk", sha256 = "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e" }
+from         = "com.android.vending-85222538.apk"
+to           = "/data/app/microg/FakeStore.apk"
+type         = "apk"
+install_mode = "lazily_tracked"
+args         = { package_id = "com.android.vending" }

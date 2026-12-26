@@ -1,0 +1,65 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-ui"
+description = "AOSP user interface bundle (SystemUI, Launcher, Keyboard, Settings)"
+license     = "Apache-2.0"
+
+# Metapackage: pins the four AOSP UI apps to the running Android version.
+
+[[version]]
+id      = "8"
+depends = ["aosp-systemui@8", "aosp-launcher@8", "aosp-keyboard@8", "aosp-settings@8"]
+compat  = { framework_min = 8, framework_max = 8 }
+
+[[version]]
+id      = "9"
+depends = ["aosp-systemui@9", "aosp-launcher@9", "aosp-keyboard@9", "aosp-settings@9"]
+compat  = { framework_min = 9, framework_max = 9 }
+
+[[version]]
+id      = "10"
+depends = ["aosp-systemui@10", "aosp-launcher@10", "aosp-keyboard@10", "aosp-settings@10"]
+compat  = { framework_min = 10, framework_max = 10 }
+
+[[version]]
+id      = "11"
+depends = ["aosp-systemui@11", "aosp-launcher@11", "aosp-keyboard@11", "aosp-settings@11"]
+compat  = { framework_min = 11, framework_max = 11 }
+
+[[version]]
+id      = "12"
+depends = ["aosp-systemui@12", "aosp-launcher@12", "aosp-keyboard@12", "aosp-settings@12"]
+compat  = { framework_min = 12, framework_max = 12 }
+
+[[version]]
+id      = "13"
+depends = ["aosp-systemui@13", "aosp-launcher@13", "aosp-keyboard@13", "aosp-settings@13"]
+compat  = { framework_min = 13, framework_max = 13 }
+
+[[version]]
+id      = "14"
+depends = ["aosp-systemui@14", "aosp-launcher@14", "aosp-keyboard@14", "aosp-settings@14"]
+compat  = { framework_min = 14, framework_max = 14 }
+
+[[version]]
+id      = "15"
+depends = ["aosp-systemui@15", "aosp-launcher@15", "aosp-keyboard@15", "aosp-settings@15"]
+compat  = { framework_min = 15, framework_max = 15 }
+
+[[version]]
+id      = "16"
+depends = ["aosp-systemui@16", "aosp-launcher@16", "aosp-keyboard@16", "aosp-settings@16"]
+compat  = { framework_min = 16, framework_max = 16 }
+
+[[version]]
+id      = "17"
+depends = ["aosp-systemui@17", "aosp-launcher@17", "aosp-keyboard@17", "aosp-settings@17"]
+compat  = { framework_min = 17, framework_max = 17 }
+
+[[version]]
+id      = "18"
+depends = ["aosp-systemui@18", "aosp-launcher@18", "aosp-keyboard@18", "aosp-settings@18"]
+compat  = { framework_min = 18, framework_max = 18 }

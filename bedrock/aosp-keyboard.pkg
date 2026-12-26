@@ -1,0 +1,41 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-keyboard"
+description = "AOSP keyboard (LatinIME) and its native library"
+license     = "Apache-2.0"
+
+# LatinIME has lived at /system/app/LatinIME in every release 8-18.
+# Its JNI library libjni_latinime*.so lives in /system/lib64 (a 32-bit copy in
+# /system/lib is optional — not all GSIs ship it).
+
+[[version]]
+id      = "*"
+depends = ["android@$version"]
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["LatinIME*"]
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/lib64"
+to           = "/system/lib64"
+type         = "tree"
+install_mode = "tracked"
+include      = ["libjni_latinime*"]
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/lib"
+to           = "/system/lib"
+type         = "tree"
+install_mode = "tracked"
+include      = ["libjni_latinime*"]
+args         = { optional = "true" }

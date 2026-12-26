@@ -1,0 +1,20 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "google-vending"
+description = "Google Play Store (com.android.vending)"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "*"
+depends = ["android@$version"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+from         = "/system/priv-app"
+to           = "/system/priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Vending*"]

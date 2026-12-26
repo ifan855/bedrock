@@ -1,0 +1,17 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "google"
+description = "Google apps bundle from Google's GMS GSI (Play Services, Play Store, Calendar)"
+license     = "Apache-2.0"
+
+# Metapackage over the google-* packages; everything is grabbed from Google's
+# GMS-flavored GSI (source 'gms-gsi:$version'). Conflicts with microg — a plan
+# may contain exactly one of google, microg, or neither.
+
+[[version]]
+id      = "*"
+depends = ["google-framework@$version", "google-gmscore@$version", "google-vending@$version", "google-calendar@$version"]
+conflicts = ["microg"]

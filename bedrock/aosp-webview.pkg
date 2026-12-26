@@ -1,0 +1,248 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-webview"
+description = "AOSP WebView provider (com.android.webview)"
+license     = "Apache-2.0"
+
+# lazily_tracked: installed to /data by the flasher after flashing, and dropped
+# from bedrock's tracking if the user uninstalls it. See docs/install-modes.md.
+# Note a WebView provider living on /data may not be selectable as the system
+# provider on every device; GMS/microG setups usually bring their own.
+
+[[version]]
+id      = "8"
+depends = ["android@8"]
+compat  = { framework_min = 8, framework_max = 8 }
+
+[[version.grab]]
+source       = "gsi:8"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version]]
+id      = "9"
+depends = ["android@9"]
+compat  = { framework_min = 9, framework_max = 9 }
+
+[[version.grab]]
+source       = "gsi:9"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version]]
+id      = "10"
+depends = ["android@10"]
+compat  = { framework_min = 10, framework_max = 10 }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/system_ext/app"
+to           = "/system/system_ext/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview", optional = "true" }
+
+[[version]]
+id      = "11"
+depends = ["android@11"]
+compat  = { framework_min = 11, framework_max = 11 }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/system_ext/app"
+to           = "/system/system_ext/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview", optional = "true" }
+
+[[version]]
+id      = "12"
+depends = ["android@12"]
+compat  = { framework_min = 12, framework_max = 12 }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/system_ext/app"
+to           = "/system/system_ext/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview", optional = "true" }
+
+[[version]]
+id      = "13"
+depends = ["android@13"]
+compat  = { framework_min = 13, framework_max = 13 }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/system_ext/app"
+to           = "/system/system_ext/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview", optional = "true" }
+
+[[version]]
+id      = "14"
+depends = ["android@14"]
+compat  = { framework_min = 14, framework_max = 14 }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/system_ext/app"
+to           = "/system/system_ext/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview", optional = "true" }
+
+[[version]]
+id      = "15"
+depends = ["android@15"]
+compat  = { framework_min = 15, framework_max = 15 }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/system_ext/app"
+to           = "/system/system_ext/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview", optional = "true" }
+
+[[version]]
+id      = "16"
+depends = ["android@16"]
+compat  = { framework_min = 16, framework_max = 16 }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/system_ext/app"
+to           = "/system/system_ext/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview", optional = "true" }
+
+[[version]]
+id      = "17"
+depends = ["android@17"]
+compat  = { framework_min = 17, framework_max = 17 }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/system_ext/app"
+to           = "/system/system_ext/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview", optional = "true" }
+
+[[version]]
+id      = "18"
+depends = ["android@18"]
+compat  = { framework_min = 18, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/system_ext/app"
+to           = "/system/system_ext/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview" }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/app"
+to           = "/system/app"
+type         = "tree"
+install_mode = "lazily_tracked"
+include      = ["webview*"]
+args         = { package_id = "com.android.webview", optional = "true" }

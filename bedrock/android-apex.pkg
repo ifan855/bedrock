@@ -1,0 +1,108 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "android-apex"
+description = "Updatable APEX modules shipped in the GSI (10+); empty on 8/9"
+license     = "Apache-2.0"
+
+# Versions 8 and 9 declare no grabs: those releases have no APEX directory.
+
+[[version]]
+id      = "8"
+depends = []
+
+[[version]]
+id      = "9"
+depends = []
+
+[[version]]
+id      = "10"
+depends = []
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/apex"
+to           = "/system/apex"
+type         = "tree"
+
+[[version]]
+id      = "11"
+depends = []
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/apex"
+to           = "/system/apex"
+type         = "tree"
+
+[[version]]
+id      = "12"
+depends = []
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/apex"
+to           = "/system/apex"
+type         = "tree"
+
+[[version]]
+id      = "13"
+depends = []
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/apex"
+to           = "/system/apex"
+type         = "tree"
+
+[[version]]
+id      = "14"
+depends = []
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/apex"
+to           = "/system/apex"
+type         = "tree"
+
+[[version]]
+id      = "15"
+depends = []
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/apex"
+to           = "/system/apex"
+type         = "tree"
+
+[[version]]
+id      = "16"
+depends = []
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/apex"
+to           = "/system/apex"
+type         = "tree"
+
+[[version]]
+id      = "17"
+depends = []
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/apex"
+to           = "/system/apex"
+type         = "tree"
+
+[[version]]
+id      = "18"
+depends = []
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/apex"
+to           = "/system/apex"
+type         = "tree"

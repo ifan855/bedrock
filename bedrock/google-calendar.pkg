@@ -1,0 +1,22 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "google-calendar"
+description = "Google Calendar (app and sync provider) from the GMS GSI"
+license     = "Apache-2.0"
+
+# Include globs cover the app-name variants GMS GSIs have used over the years.
+
+[[version]]
+id      = "*"
+depends = ["android@$version", "google-framework@$version"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/Calendar*", "priv-app/Calendar*", "app/GoogleCalendar*", "priv-app/GoogleCalendar*"]

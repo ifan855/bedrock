@@ -1,0 +1,287 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "android-runtime"
+description = "ART runtime: libart, dex2oat, app_process (and the ART APEX on 12+)"
+license     = "Apache-2.0"
+
+# The shape of ART changed across releases:
+#   8-11 : libart* / dex2oat / app_process live in /system/lib{,64} and /system/bin
+#   12-18: ART is the com.android.art APEX inside /system/apex
+
+[[version]]
+id      = "8"
+depends = []
+
+[[version.grab]]
+source       = "gsi:8"
+from         = "/system/lib64"
+to           = "/system/lib64"
+type         = "tree"
+include      = ["libart*", "libdex*", "libandroid_runtime*", "libnativehelper*", "libsigchain*", "libnativeloader*", "libnativebridge*"]
+
+[[version.grab]]
+source       = "gsi:8"
+from         = "/system/lib"
+to           = "/system/lib"
+type         = "tree"
+include      = ["libart*", "libdex*", "libandroid_runtime*", "libnativehelper*", "libsigchain*", "libnativeloader*", "libnativebridge*"]
+
+[[version.grab]]
+source       = "gsi:8"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*", "app_process*"]
+
+[[version]]
+id      = "9"
+depends = []
+
+[[version.grab]]
+source       = "gsi:9"
+from         = "/system/lib64"
+to           = "/system/lib64"
+type         = "tree"
+include      = ["libart*", "libdex*", "libandroid_runtime*", "libnativehelper*", "libsigchain*", "libnativeloader*", "libnativebridge*"]
+
+[[version.grab]]
+source       = "gsi:9"
+from         = "/system/lib"
+to           = "/system/lib"
+type         = "tree"
+include      = ["libart*", "libdex*", "libandroid_runtime*", "libnativehelper*", "libsigchain*", "libnativeloader*", "libnativebridge*"]
+
+[[version.grab]]
+source       = "gsi:9"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*", "app_process*"]
+
+[[version]]
+id      = "10"
+depends = ["android-apex@10"]
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/lib64"
+to           = "/system/lib64"
+type         = "tree"
+include      = ["libart*", "libdex*", "libandroid_runtime*", "libnativehelper*", "libsigchain*", "libnativeloader*", "libnativebridge*"]
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/lib"
+to           = "/system/lib"
+type         = "tree"
+include      = ["libart*", "libdex*", "libandroid_runtime*", "libnativehelper*", "libsigchain*", "libnativeloader*", "libnativebridge*"]
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*", "app_process*"]
+
+[[version]]
+id      = "11"
+depends = ["android-apex@11"]
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/lib64"
+to           = "/system/lib64"
+type         = "tree"
+include      = ["libart*", "libdex*", "libandroid_runtime*", "libnativehelper*", "libsigchain*", "libnativeloader*", "libnativebridge*"]
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/lib"
+to           = "/system/lib"
+type         = "tree"
+include      = ["libart*", "libdex*", "libandroid_runtime*", "libnativehelper*", "libsigchain*", "libnativeloader*", "libnativebridge*"]
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*", "app_process*"]
+
+[[version]]
+id      = "12"
+depends = ["android-apex@12"]
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/apex/com.android.art"
+to           = "/system/apex/com.android.art"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["app_process*"]
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*"]
+args         = { optional = "true" }
+
+[[version]]
+id      = "13"
+depends = ["android-apex@13"]
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/apex/com.android.art"
+to           = "/system/apex/com.android.art"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["app_process*"]
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*"]
+args         = { optional = "true" }
+
+[[version]]
+id      = "14"
+depends = ["android-apex@14"]
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/apex/com.android.art"
+to           = "/system/apex/com.android.art"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["app_process*"]
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*"]
+args         = { optional = "true" }
+
+[[version]]
+id      = "15"
+depends = ["android-apex@15"]
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/apex/com.android.art"
+to           = "/system/apex/com.android.art"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["app_process*"]
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*"]
+args         = { optional = "true" }
+
+[[version]]
+id      = "16"
+depends = ["android-apex@16"]
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/apex/com.android.art"
+to           = "/system/apex/com.android.art"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["app_process*"]
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*"]
+args         = { optional = "true" }
+
+[[version]]
+id      = "17"
+depends = ["android-apex@17"]
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/apex/com.android.art"
+to           = "/system/apex/com.android.art"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["app_process*"]
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*"]
+args         = { optional = "true" }
+
+[[version]]
+id      = "18"
+depends = ["android-apex@18"]
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/apex/com.android.art"
+to           = "/system/apex/com.android.art"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["app_process*"]
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+include      = ["dex2oat*"]
+args         = { optional = "true" }

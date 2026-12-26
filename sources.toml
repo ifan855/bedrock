@@ -1,0 +1,185 @@
+# bedrock default repo — named sources referenced by packages
+#
+# Hash policy: every source must pin sha256. An empty sha256 = "" means
+# "unpinned": bedrock refuses to build against it unless
+# BEDROCK_ALLOW_UNPINNED=1 is set. Pin it like this:
+#   curl -fL '<url>' -o gsi.zip && sha256sum gsi.zip   # then paste below
+# See docs/sources.md.
+#
+# flash.android.com/preview/... URLs are entries in Google's official GSI
+# distribution (a license click-through page, not a direct zip): download
+# through it, mirror the zip, and pin the sha256 here. Android 18 entries
+# point at the direct dl.google.com artifact and carry Google's published
+# sha256. Google retires old artifacts without notice — mirrors are fine,
+# but a mirror MUST be pinned. Versions whose URLs Google has retired carry
+# url = "" until a mirror is pinned.
+
+schema = 1
+
+[sources."gsi:8"]
+kind    = "gsi"
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:9"]
+kind    = "gsi"
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:10"]
+kind    = "gsi"
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:11"]
+kind    = "gsi"
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:12"]
+kind    = "gsi"
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:13"]
+kind    = "gsi"
+url     = "https://flash.android.com/preview/tm-qpr3-gsi"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:14"]
+kind    = "gsi"
+url     = "https://flash.android.com/preview/udc-gsi"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:15"]
+kind    = "gsi"
+url     = "https://flash.android.com/preview/vic-gsi"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:16"]
+kind    = "gsi"
+url     = "https://flash.android.com/preview/baklava-gsi"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:17"]
+kind    = "gsi"
+# Google's official distribution entry (license click-through; download, mirror and pin the sha256)
+url     = "https://flash.android.com/preview/cinnamonbun-gsi"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gsi:18"]
+kind    = "gsi"
+# Android 18 (Daifuku) beta 2, direct dl.google.com artifact, sha256 from the official releases page
+url     = "https://dl.google.com/developers/android/daifuku/images/gsi/aosp_arm64-exp-DP21.261204.009-17239458-b2084319.zip"
+sha256  = "b20843195a8d28aa117bca314c9df2b660ff1b0b1aeab29e040a3eb9112bcef3"
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:8"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:9"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:10"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:11"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:12"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = ""
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:13"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = "https://flash.android.com/preview/tm-qpr3-gsi-gms"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:14"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = "https://flash.android.com/preview/udc-gsi-gms"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:15"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = "https://flash.android.com/preview/vic-gsi-gms"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:16"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = "https://flash.android.com/preview/baklava-gsi-gms"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:17"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+url     = "https://flash.android.com/preview/cinnamonbun-gsi-gms"
+sha256  = ""
+arch    = "arm64"
+grabber = "gsi"
+
+[sources."gms-gsi:18"]
+kind    = "gsi"
+# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
+# Android 18 (Daifuku) beta 2 GMS variant, direct dl.google.com artifact, sha256 from the official releases page
+url     = "https://dl.google.com/developers/android/daifuku/images/gsi/gsi_gms_arm64-exp-DP21.261204.009-17239458-d83220d6.zip"
+sha256  = "d83220d60bed1d50fe55edabc26a128b8d7811faced8b8aa35f9db20f2ba4c22"
+arch    = "arm64"
+grabber = "gsi"

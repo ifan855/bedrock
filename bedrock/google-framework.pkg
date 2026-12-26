@@ -1,0 +1,28 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "google-framework"
+description = "GMS framework bits: permissions, sysconfig, Google shared libraries"
+license     = "Apache-2.0"
+
+# Paths match MindTheGapps-style GMS GSIs; adjust globs if your GMS source differs.
+
+[[version]]
+id      = "*"
+depends = ["android@$version"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+from         = "/system/etc"
+to           = "/system/etc"
+type         = "tree"
+include      = ["google*.xml", "permissions/*google*.xml", "sysconfig/google*.xml", "default-permissions/*google*.xml"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+from         = "/system/framework"
+to           = "/system/framework"
+type         = "tree"
+include      = ["com.google.android*.jar"]

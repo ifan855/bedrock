@@ -1,0 +1,20 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "android-framework"
+description = "Android framework jars (boot classpath) from the GSI"
+license     = "Apache-2.0"
+
+# /system/framework holds the boot classpath jars and their odex files.
+
+[[version]]
+id      = "*"
+depends = []
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/framework"
+to           = "/system/framework"
+type         = "tree"

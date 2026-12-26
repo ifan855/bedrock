@@ -1,0 +1,61 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "android-base"
+description = "Core system binaries, libraries and configuration from the GSI"
+license     = "Apache-2.0"
+
+# Grabbed from the trusted AOSP GSI (source 'gsi:$version').
+# This is the same content for every Android version, so a single id = "*"
+# rule covers all versions the repo has a gsi:* source for; $version is
+# substituted at sync time.
+# /system/xbin is optional: several GSIs do not ship it.
+
+[[version]]
+id      = "*"
+depends = []
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/bin"
+to           = "/system/bin"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/lib"
+to           = "/system/lib"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/lib64"
+to           = "/system/lib64"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/etc"
+to           = "/system/etc"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/fonts"
+to           = "/system/fonts"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/usr"
+to           = "/system/usr"
+type         = "tree"
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/xbin"
+to           = "/system/xbin"
+type         = "tree"
+args         = { optional = "true" }

@@ -1,0 +1,22 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "google-gmscore"
+description = "Google Play Services (GmsCore) and Google Services Framework"
+license     = "Apache-2.0"
+
+# Both priv-apps live side by side in /system/priv-app on GMS GSIs.
+
+[[version]]
+id      = "*"
+depends = ["android@$version"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+from         = "/system/priv-app"
+to           = "/system/priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["GmsCore*", "GoogleServicesFramework*"]
