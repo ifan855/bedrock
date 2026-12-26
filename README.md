@@ -1,1 +1,782 @@
-# bedrock
+bedrock
+
+A package manager for composing Android system images without compiling Android from source.
+
+bedrock lets you build a custom Android system.img by composing packages — a base system grabbed from a Google GSI, an optional UI, optional apps — and then flash it. No AOSP tree, no repo sync, no 4-hour build. You describe what you want; bedrock pulls the pieces from a trusted GSI, assembles an image, verifies it, and flashes it.
+
+```sh
+bedrock repo add bedrock https://github.com/ifan855/bedrock
+bedrock repo sync
+bedrock install android@18 aosp-ui
+bedrock build -o system.img
+bedrock verify system.img
+bedrock flash system.img
+```
+
+That produces a bootable Android 18 system image with AOSP's UI, on any Treble-compliant device, without touching a line of AOSP source.
+
+---
+
+Table of contents
+
+· What bedrock is
+· What bedrock is not
+· How it works
+· Install
+· Quick start
+· Command reference
+· Repositories
+· Package files
+· Grabbers
+· Sources
+· Install modes
+· Upgrading and downgrading
+· Self-update
+· Building and flashing
+· Verification
+· Security model
+· On-device bedrock
+· Repository layout
+· Contributing
+· License
+
+---
+
+What bedrock is
+
+bedrock is a system-image composer. Its unit of work is a plan — a set of packages at pinned versions — and its output is a system.img. Everything in between is dependency resolution, file grabbing, and image assembly.
+
+The core insight is that a GSI already contains everything a working Android system needs: init, the framework, ART, the APEX modules, the system apps. You don't need to build Android to get a working Android system — you need to reassemble one. bedrock's job is to slice a GSI into named, versioned packages and let you recompose them, add to them, or swap parts of them.
+
+· Base packages (android-base, android-runtime, android-framework, android-apex) are grabbed from a trusted GSI and version-locked to the android metapackage. Installing android@18 pulls all four at version 18.
+· UI packages (aosp-ui and its dependencies — SystemUI, Launcher, Settings, Keyboard) are grabbed from the same GSI, or from another repo.
+· App packages (WebView, Gapps, microG) are APKs, grabbed from anywhere a repo points at.
+· Custom ROM repos are just bedrock repos. If you maintain a ROM, you publish a repo; users add it and receive your updates as package updates.
+
+Because base content comes from a GSI, versions 8 through 18 are all supported from the same tool. Because packages are versioned and pinned, upgrading from Android 15 to 18 is a resolver operation, not a rebuild.
+
+What bedrock is not
+
+· Not a full ROM builder. bedrock produces system.img only. Kernel, boot, vendor, odm, firmware, device trees, and vbmeta are out of scope — you supply those, or your device already has them.
+· Not a source-free way to patch AOSP. You can swap, add, remove, and recombine what a GSI ships. You cannot change framework code. If you need to modify AOSP behavior, build from source.
+· Not for non-Treble devices. GSI-based boot requires Project Treble. bedrock assumes a Treble-compliant device, full stop. There is no compatibility shim for pre-Treble hardware.
+· Not a package manager for running systems in the traditional sense. bedrock composes images. It can run on-device and stage updates, but it never installs into a live /system. (See On-device bedrock.)
+· Not an app store. It installs system packages into an image, not user apps into /data.
+
+How it works
+
+```
+  repo (git)                    plan                    image
+  ┌──────────────┐         ┌──────────────┐        ┌──────────────┐
+  │ bedrock/     │  sync   │ world        │ build  │ system.img   │
+  │  *.pkg       │ ──────► │ android@18   │ ─────► │              │
+  │ sources.toml │         │ aosp-ui@18   │        │  /system/... │
+  │ grabbers/    │         └──────────────┘        └──────────────┘
+  └──────────────┘                │                       │
+        ▲                         │ verify                │ flash
+        │                         ▼                       ▼
+        │                  ┌──────────────┐        ┌──────────────┐
+        └──── sync ────────│ checks:      │        │  flasher     │
+                           │  xattrs      │        │  A/B or      │
+                           │  fs_config   │        │  recovery    │
+                           │  layout      │        └──────────────┘
+                           └──────────────┘
+```
+
+1. Repos are git repositories containing a bedrock/ directory of package files, a sources.toml, and optionally grabbers/. bedrock repo add registers one; bedrock repo sync fetches it.
+2. Packages are versioned recipes. Each version says what to grab, from where, and where to put it. Dependencies are declared per version.
+3. The plan (called the world) is the set of packages at pinned versions that the next build will contain. install, remove, upgrade, downgrade, and pin edit the plan. None of them touch an image.
+4. Build resolves the plan, runs each package's grabber against its source, and assembles a system.img from the staging tree.
+5. Verify checks that the produced image is bootable: every file has a SELinux label, every file's uid/gid/mode/caps match what the policy expects, and the partition layout is coherent.
+6. Flash hands the image to the flasher, which detects whether the device is A/B or A-only and stages it accordingly.
+
+The plan is the only state that matters. Everything else is cache.
+
+Install
+
+On a PC (build host): bedrock is a shell script. Fetch it and run it.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ifan855/bedrock/main/scripts/bedrock.sh | sh
+```
+
+This installs bedrock into ~/.local/bin (or $BEDROCK_HOME/bin) and creates ~/.bedrock. Requires:
+
+· bash ≥ 5
+· curl, jq, tar with xattr support (--xattrs)
+· simg2img and fuse2fs (or debugfs / dump.erofs) for reading GSI images
+· mkfs.erofs or make_ext4fs for writing images
+· ~4 GB free disk for the GSI cache
+
+On a device: bedrock is a package in your image. Add bedrock to the plan and it lands in /system/bin/bedrock, with its data in /data/bedrock. See On-device bedrock.
+
+Quick start
+
+Build a system image on your PC
+
+```sh
+# 1. Register the default repo
+bedrock repo add bedrock https://github.com/ifan855/bedrock
+
+# 2. Sync it (downloads package files and sources.toml; does not download GSIs)
+bedrock repo sync
+
+# 3. Inspect what's available
+bedrock search android
+bedrock info android@18
+
+# 4. Plan an install
+bedrock install android@18 aosp-ui@18
+
+# 5. See exactly what the build will do
+bedrock plan
+
+# 6. Compose the image
+bedrock build -o system.img
+
+# 7. Check it
+bedrock verify system.img
+
+# 8. Flash it
+bedrock flash system.img
+```
+
+The first build downloads the GSI referenced by android@18 (about 1 GB) into the cache. Subsequent builds reuse it.
+
+Add an app
+
+```sh
+bedrock install aosp-webview@18
+bedrock apply               # plan → build → verify → flash, one step
+```
+
+Use a custom ROM
+
+```sh
+bedrock repo add myrom https://example.com/myrom-bedrock-repo
+bedrock repo sync myrom
+bedrock upgrade
+bedrock plan
+bedrock apply
+```
+
+Downgrade on a device with bedrock installed
+
+```sh
+bedrock install android@15 aosp-ui@15
+bedrock plan                # warns: 3 apps have minSdk > 15 and will be removed
+bedrock apply               # stages the image; flasher writes the inactive slot
+```
+
+Command reference
+
+bedrock is a single command with subcommands. Every subcommand exits nonzero on failure and prints a machine-readable result under --json.
+
+Repositories
+
+command what it does
+bedrock repo add NAME URL [--priority N] [--key FILE] Register a repository. priority breaks ties when two repos ship the same package.
+bedrock repo remove NAME Unregister. Does not delete cached data.
+bedrock repo list Show registered repos, priorities, and last-synced times.
+bedrock repo sync [NAME...] Fetch package files and sources.toml from one or all repos. Does not download GSIs.
+bedrock repo priority NAME N Change a repo's priority.
+
+Querying
+
+command what it does
+bedrock search QUERY Search package names and descriptions across synced repos.
+bedrock info PKG[@VER] Show package metadata, available versions, dependencies, and what files it contributes.
+bedrock list [--available\|--installed\|--upgradable] List packages.
+bedrock files PKG[@VER] Show the exact file list this package puts into the image.
+bedrock depends PKG[@VER] Show the resolved dependency tree.
+bedrock rdepends PKG[@VER] Show what depends on this package.
+
+Editing the plan
+
+command what it does
+bedrock install PKG[@VER]... Add packages to the plan. @VER pins; bare name lets the resolver choose.
+bedrock remove PKG... Remove packages from the plan.
+bedrock upgrade [PKG...] Upgrade specified packages (or all) to the newest available compatible version.
+bedrock downgrade PKG@VER Downgrade a package to a specific version.
+bedrock pin PKG@VER Hold a package at its current version; the resolver will not upgrade it.
+bedrock unpin PKG Release a pin.
+
+None of these commands build or write an image. They edit ~/.bedrock/world (or /data/bedrock/world on-device).
+
+Building
+
+command what it does
+bedrock plan [--json] Dry-run. Print what build would produce: packages installed, upgraded, removed, and any warnings. This is the honesty surface — minSdk conflicts, framework API mismatches, data-loss predictions, and size estimates all appear here.
+bedrock build [-o FILE] Compose a system.img from the plan. Default output is $BEDROCK_HOME/staging/system.img.
+bedrock verify FILE Check an image for bootability: SELinux labels, fs_config, layout.
+bedrock diff A.img B.img Show what differs between two images — file additions, removals, and changes.
+
+Flashing and recovery
+
+command what it does
+bedrock flash FILE Hand an image to the flasher. The flasher detects the device's update mechanism and flashes accordingly.
+bedrock apply [--no-flash] plan → build → verify → flash in one step. --no-flash stops before flashing.
+bedrock history Show past builds and flashes with IDs.
+bedrock rollback [ID] Re-flash a previous image and restore its plan.
+
+Maintenance
+
+command what it does
+bedrock self-update Update bedrock itself. See Self-update.
+bedrock gc Remove cached GSIs and staging images not referenced by the current plan or history.
+bedrock doctor Check the environment: required tools present, cache healthy, repos synced, device reachable.
+bedrock version Print version.
+
+Conventions
+
+· install never writes to an image. Only build and flash (and apply, which does both) touch images or slots.
+· plan is where warnings live. If you run apply without reading plan, you accept its warnings. Use --json to script around them.
+· @VER is an exact pin. Bare names resolve to the newest version compatible with the rest of the plan.
+· Exit codes follow the usual convention: 0 success, 1 generic error, 2 plan conflict, 3 verification failure, 4 flash failure.
+
+Repositories
+
+A bedrock repository is a git repository with a bedrock/ directory. That's the whole requirement.
+
+```
+<repo>/
+├── bedrock/                    # package files, one per package
+│   ├── android.pkg
+│   ├── android-base.pkg
+│   └── ...
+├── sources.toml                # named sources (GSI URLs, archives) referenced by packages
+├── repo.toml                   # repo metadata: name, priority, signing key
+├── grabbers/                   # optional custom grabbers
+│   └── my-grabber.sh
+└── README.md
+```
+
+The default repo — ifan855/bedrock — ships the five core packages, the AOSP UI packages, google and microg, and bedrock itself, covering Android 8 through 18.
+
+Adding a repository
+
+```sh
+bedrock repo add myrom https://example.com/myrom-bedrock-repo --priority 50
+bedrock repo sync myrom
+```
+
+Priorities matter when two repos ship a package with the same name. Higher priority wins. Equal priority is an error, not a silent pick — the resolver refuses to guess.
+
+Authoring a repository
+
+If you maintain a custom ROM, publishing a repo is how your users get your updates:
+
+1. Create a git repository with a bedrock/ directory.
+2. Add package files for the packages you want to ship — your UI, your apps, or overrides of base packages.
+3. Add a sources.toml with the URLs and hashes of any sources your packages reference.
+4. Optionally add grabbers/ for custom sources.
+5. Tell your users to bedrock repo add yourrom <url>.
+
+Updates are git pushes. When your users run bedrock repo sync && bedrock upgrade, they get your new versions. Going from your UI version 1 on Android 15 to your UI version 2 on Android 18 is a single bedrock install android@18 my-ui@2 and bedrock apply.
+
+Package files
+
+A package file is a TOML file named <package-name>.pkg in a repo's bedrock/ directory. It defines one package, all of its versions, and for each version what to grab, from where, and where to put it.
+
+```toml
+schema = 1
+
+[package]
+name        = "android-framework"
+description = "Android framework jars and services"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "*"
+depends = []
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/framework"
+to     = "/system/framework"
+mode   = "tree"
+```
+
+Fields
+
+[package] — identity and metadata. name must match the filename stem.
+
+[[version]] — one per supported version. id is a version string ("8", "18") or "*" for a rule that applies to every version the package has a source for. When id = "*", $version in any string field is substituted with the concrete version at sync time.
+
+· depends — a list of name@ver (exact pin) or name (resolver picks the newest compatible version). Use exact pins for version-locked base packages.
+· compat — declared framework API window: { framework_min = 18, framework_max = 18 }. The resolver refuses to install a package outside its window.
+· conflicts — packages that cannot coexist with this one.
+
+[[version.grab]] — one per file, directory, or APK the version contributes. A version can have any number of grab entries.
+
+· source — a named source from sources.toml ("gsi:18"), or an inline table { kind = "apk", url = "...", sha256 = "..." }. $version is substituted.
+· type — file (default), tree (a directory), or apk.
+· from / to — path inside the source and path inside the image. Both are absolute.
+· include / exclude — globs applied to tree grabs. An empty include means everything.
+· install_mode — for APKs: oneshot, tracked, or lazily_tracked. See Install modes.
+· args — free-form table passed to the grabber as GRAB_ARGS. Grabber-specific.
+
+Examples
+
+A version-locked metapackage. android contributes no files of its own; it exists to pin the base packages together.
+
+```toml
+schema = 1
+
+[package]
+name        = "android"
+description = "Android base system"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "18"
+depends = [
+  "android-base@18",
+  "android-runtime@18",
+  "android-framework@18",
+  "android-apex@18",
+]
+
+[[version]]
+id      = "17"
+depends = [
+  "android-base@17",
+  "android-runtime@17",
+  "android-framework@17",
+  "android-apex@17",
+]
+```
+
+A package whose shape changes across versions. ART lives in different places before and after Android 10, so android-runtime has real per-version entries.
+
+```toml
+schema = 1
+
+[package]
+name        = "android-runtime"
+description = "ART: libart, dex2oat, app_process"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "8"
+depends = []
+
+[[version.grab]]
+source  = "gsi:8"
+from    = "/system/lib64"
+to      = "/system/lib64"
+mode    = "tree"
+include = ["libart*", "libdex*", "libandroid_runtime*"]
+
+[[version.grab]]
+source  = "gsi:8"
+from    = "/system/bin"
+to      = "/system/bin"
+mode    = "tree"
+include = ["dex2oat", "app_process*"]
+
+[[version]]
+id      = "10"
+depends = ["android-apex@10"]
+
+[[version.grab]]
+source = "gsi:10"
+from   = "/system/apex/com.android.art"
+to     = "/system/apex/com.android.art"
+mode   = "tree"
+```
+
+An APK package. Install mode determines how bedrock tracks it.
+
+```toml
+schema = 1
+
+[package]
+name        = "aosp-systemui"
+description = "AOSP SystemUI"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "18"
+depends = ["android@18"]
+compat  = { framework_min = 18, framework_max = 18 }
+
+[[version.grab]]
+type         = "apk"
+source       = "gsi:18"
+from         = "/system/system_ext/priv-app/SystemUI/SystemUI.apk"
+to           = "/system/system_ext/priv-app/SystemUI/SystemUI.apk"
+install_mode = "tracked"
+```
+
+A UI metapackage. aosp-ui exists to bundle the pieces that make a usable home screen.
+
+```toml
+schema = 1
+
+[package]
+name        = "aosp-ui"
+description = "AOSP user interface bundle"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "18"
+depends = [
+  "aosp-systemui@18",
+  "aosp-launcher@18",
+  "aosp-keyboard@18",
+  "aosp-settings@18",
+]
+```
+
+Schema
+
+The JSON Schema for package files is at schemas/package.schema.json in the bedrock repository. Validate with check-jsonschema:
+
+```sh
+check-jsonschema --schemafile schemas/package.schema.json bedrock/*.pkg
+```
+
+Grabbers
+
+A grabber is a preprocessor for a source. It knows how to turn a URL into files on disk. bedrock ships with four:
+
+grabber source kind what it does
+gsi gsi Downloads a GSI zip, unzips it, and extracts files from the system image while preserving SELinux labels and fs_config metadata.
+github github Downloads a repository archive at a ref and extracts a path from it. Used for bedrock's own package and for third-party repos that pull from git.
+apk apk Downloads an APK from a URL and places it.
+file file Downloads a single file from a URL.
+
+Writing a grabber
+
+A grabber is an executable shell script in grabbers/. bedrock runs it with everything it needs in the environment, and it writes its output into $OUT.
+
+```
+SOURCE_KIND      # gsi | github | apk | file | ...
+SOURCE_URL
+SOURCE_SHA256
+GRAB_FROM        # /system/framework
+GRAB_TO          # /system/framework
+GRAB_MODE        # file | tree
+GRAB_INCLUDE     # newline-separated globs (empty = all)
+GRAB_EXCLUDE     # newline-separated globs
+GRAB_ARGS        # JSON object, grabber-specific
+ANDROID_VERSION  # 18
+OUT              # destination directory (staging tree)
+CACHE            # shared cache directory, keyed by sha256
+```
+
+A grabber must:
+
+1. Verify the source hash against SOURCE_SHA256 before using it. Fail loudly on mismatch.
+2. Preserve metadata. SELinux labels (security.selinux) and fs_config (uid, gid, mode, capabilities) must travel with the files. Use tar --xattrs --xattrs-include='*' or an equivalent that does not strip them. Do not use plain cp — it loses labels.
+3. Write only into $OUT. Never modify $CACHE or anything outside $OUT.
+4. Exit nonzero on any failure. bedrock aborts the build.
+
+The gsi grabber is the reference implementation. It downloads the GSI zip into $CACHE (keyed by sha256), converts the sparse image to raw if needed, and extracts the requested path with fuse2fs/debugfs/dump.erofs, preserving xattrs and ownership. If you need a source that behaves differently, copy it and adapt.
+
+Custom grabbers
+
+A repo can ship its own grabbers in grabbers/. They are available to packages in that repo after bedrock repo sync. Grabbers from a URL are also supported: a package's [[version.grab]] can specify a grabber = "https://..." field, which bedrock fetches and executes. This is intended — a ROM author who needs a new source can ship the grabber with the repo. See Security model for the trust implications.
+
+Sources
+
+sources.toml is the repo-level index of sources that packages reference by name. It exists so that thirty packages don't each repeat the same GSI URL.
+
+```toml
+schema = 1
+
+[sources."gsi:18"]
+kind    = "gsi"
+url     = "https://dl.google.com/developers/android/18/gsis/arm64/gsi_arm64.tgz"
+sha256  = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+arch    = "arm64"
+grabber = "gsi"
+```
+
+Any package in the repo can then say source = "gsi:18". For a source used by exactly one package, inline it instead:
+
+```toml
+[[version.grab]]
+source       = { kind = "apk", url = "https://example.com/MyApp.apk", sha256 = "..." }
+to           = "/system/priv-app/MyApp/MyApp.apk"
+install_mode = "tracked"
+```
+
+Pin the hash for every source. GSI URLs are not permanent — Google has retired old artifacts — and a repo that pins hashes can keep working by mirroring. A repo without hashes breaks silently when a URL rots.
+
+Install modes
+
+APK packages declare an install mode on their grab entry.
+
+oneshot
+
+Install once. Not tracked. If the user uninstalls it on-device, bedrock does not know and does not reinstall it on the next image. Use for apps that are baked into the image and never managed.
+
+tracked
+
+Install the APK and record it in bedrock's database. bedrock manages it: updates come from bedrock, not from the package manager on-device. The app cannot be uninstalled without bedrock remove. Version changes are bedrock's decision, not the system's. Use for system apps you want to control — SystemUI, Launcher, Settings.
+
+lazily_tracked
+
+Install the APK and record it. If the app is uninstalled on-device, or if its on-disk version suddenly changes (someone sideloaded an update), bedrock drops the record and stops managing it. Use for optional apps where user choice is fine — WebView, Gapps packages.
+
+Install mode is a build-time declaration. On-device enforcement of tracked depends on how much control bedrock has over the running system; see On-device bedrock.
+
+Upgrading and downgrading
+
+Because base packages are version-locked and every package declares its version, moving between Android versions is a plan edit, not a rebuild.
+
+Upgrade
+
+```sh
+bedrock install android@18 aosp-ui@18
+bedrock plan
+bedrock apply
+```
+
+plan shows every package that will be installed, upgraded, or removed. Read it before apply. It warns about:
+
+· Packages that cannot be installed on the target framework version (declared compat window or APK minSdk).
+· Packages that will be removed because no compatible version exists.
+· Packages whose data is likely to be lost (see below).
+· Image size change.
+
+Downgrade
+
+Downgrading is the same operation in reverse:
+
+```sh
+bedrock install android@15 aosp-ui@15
+bedrock plan
+bedrock apply
+```
+
+Downgrades lose data in ways upgrades do not. Android's framework databases, encryption keys, and app data are versioned, and a package built against a newer framework may have migrated its data in a way an older framework cannot read. bedrock predicts this per app and tells you in plan:
+
+· Cannot install. APKs whose minSdkVersion exceeds the target framework version are removed. This is exact.
+· Likely data loss. Apps whose targetSdkVersion or compileSdkVersion is newer than the target framework, or whose versionCode would decrease. bedrock offers to wipe their data during the flash. This is heuristic — treat it as a warning, not a guarantee.
+· Everything else. bedrock preserves app data across the flash. Framework data may still not survive; keep a backup.
+
+Downgrades require an unlocked bootloader with verified boot disabled. Android Verified Boot has a rollback index in vbmeta; flashing an older image with a lower index is refused by the bootloader, or on some devices bricks. bedrock checks for this during flash and refuses to proceed on a locked device. This is a device property, not something bedrock can work around.
+
+Pinning
+
+```sh
+bedrock pin android-runtime@18
+bedrock upgrade
+```
+
+Pinned packages are held at their current version. upgrade will not move them, and the resolver will not pick versions that require moving them.
+
+Self-update
+
+bedrock does not write to /system. It composes images. So self-update is an image update, and it uses the same mechanism as every other update:
+
+1. The bedrock package in a repo gets a new version.
+2. The running bedrock installs the new bedrock package, which composes a new image whose /system/bin/bedrock is the new script.
+3. The image is verified and handed to the flasher, which stages it in the inactive slot (or stages it for recovery flashing).
+4. On reboot, the new bedrock runs.
+
+No special casing. The old bedrock only needs to be functional enough to compose and stage, which it is.
+
+Instant self-update (optional)
+
+For a no-reboot self-update, bedrock supports a split layout: /system/bin/bedrock is a thin, stable shim that execs /data/bedrock/current/bedrock when it exists, falling back to the in-image copy. The payload lives in /data, where updates are ordinary file writes — download to a new directory, fsync, atomically rename.
+
+```sh
+bedrock self-update          # updates the /data payload only; takes effect immediately
+```
+
+In this mode the shim in /system changes only when the image changes, and the payload changes whenever bedrock updates itself. The two can be at different versions; the shim is compatible with any payload version it has been built against.
+
+This is opt-in because it adds a component and a version-skew surface. If you don't need instant updates, use the image-path update and nothing else.
+
+Building and flashing
+
+Build
+
+```sh
+bedrock build -o system.img
+```
+
+build resolves the plan, runs each package's grabber against its source in dependency order, assembles a staging tree, and writes the image. The staging tree preserves SELinux labels and fs_config from the sources; files added by packages (third-party APKs, custom files) are labeled against the file_contexts of the android version in the plan.
+
+The image is written in the format the target device expects — sparse ext4 or erofs — based on the device's system partition. On a PC with no device attached, build uses the format of the source GSI unless --format is given.
+
+Flash
+
+```sh
+bedrock flash system.img
+```
+
+flash delegates to the flasher. The flasher:
+
+1. Detects the device's update mechanism. A/B devices get the new image written to the inactive slot and the slot marked active on reboot. A-only devices get the image staged in /data or /cache and a reboot into recovery/fastboot, which flashes it.
+2. Checks the bootloader state. Locked bootloader + downgrade = refuse (see Downgrading). Locked bootloader + upgrade with a newer rollback index = refuse unless --force.
+3. Checks the target partition layout. system, system_ext, and product are written where the device expects them. On devices where system_ext and product are separate partitions, the flasher requires the build to have produced them (see Repository layout note on system_ext).
+4. Verifies the image hash before writing. A corrupted transfer is refused, not flashed.
+
+Flash modes
+
+```sh
+bedrock flash --slot a system.img       # explicit slot (A/B)
+bedrock flash --recovery system.img     # force recovery flashing (A-only)
+bedrock flash --dry-run system.img      # show what would be written, write nothing
+```
+
+Verification
+
+bedrock verify checks an image for the things that determine whether it boots. It is not optional — a missing SELinux label is invisible until the device fails to boot under enforcing.
+
+```sh
+bedrock verify system.img
+```
+
+Checks:
+
+· SELinux labels. Every file in /system has a security.selinux xattr, and the label is one that the image's own compiled policy (from android-framework) knows how to handle. Files labeled against a different version's file_contexts fail.
+· fs_config. uid, gid, mode, and capabilities match what the platform's fs_config expects for each path. /system/bin/init must be root:root 0755, and so on.
+· Layout. The image is well-formed: no missing directories that the framework expects, no symlinks pointing outside the image, /system/bin and the root symlinks (/bin -> /system/bin, /etc -> /system/etc) present.
+· system_ext and product. Whether they are present (flattened into system, or separate) matches the device profile the image targets.
+
+verify runs automatically inside apply and before flash. If you build with bedrock build and flash manually with fastboot, run verify yourself.
+
+Security model
+
+bedrock's trust model is simple and explicit: a repo is trusted to do anything bedrock can do. If you install a ROM, you trust the repo that made it. There is no sandbox between a repo and the image.
+
+Given that, the security work is about integrity and blast radius, not distrust:
+
+· Hashes on every source. sources.toml pins sha256 for every GSI, archive, and APK. This is a checksum, not a trust decision — it catches a corrupted download and a tampered mirror. A repo without hashes is a repo that breaks when a URL changes.
+· Repo signing (optional). repo.toml can declare an ed25519 signing key. bedrock verifies package files against it on repo sync. This protects against a compromised repo host or a MITM, not against a malicious repo author — the repo author has the key.
+· Grabbers from URLs are trusted. A repo that ships a grabber can ship code that runs on your machine as you, with your network access and your filesystem. That is the point — a custom ROM author who needs a new source should be able to ship the grabber. Do not add repos you would not run curl | sh from.
+· Self-update is signed if the repo is signed. bedrock checks the hash and signature of the new bedrock script before replacing it, and keeps the previous version for rollback. The self-update path is the one place bedrock is both the updater and the updated; treat it accordingly.
+· Downgrade protection is a bootloader property. bedrock cannot stop a downgrade attack against a device that has verified boot disabled. The rollback index in vbmeta is the defense; bedrock honors it and refuses to flash a lower index on a locked bootloader.
+
+There is no second trusted source. Base packages (android*) come from the trusted bedrock repo or from a repo the user has chosen to trust instead. If a third-party repo overrides android, the user has chosen to trust that override; bedrock's job is to make that choice visible in plan, not to prevent it.
+
+On-device bedrock
+
+bedrock can run inside the image it built. This is how on-device upgrades, downgrades, and rollbacks work.
+
+Layout
+
+```
+/system/bin/bedrock                 # thin shim (in the image)
+/system/etc/bedrock/repos.toml      # default repos seeded by the image (read-only)
+/system/etc/bedrock/world           # plan as of build time (read-only)
+/data/bedrock/                      # state, updated by bedrock (read-write)
+  ├── world                         # authoritative plan
+  ├── repos/                        # synced repos
+  ├── cache/                        # downloaded GSIs and archives
+  ├── staging/                      # composed images awaiting flash
+  └── history.json                  # builds and flashes
+```
+
+On first boot after flashing, if /data/bedrock/world does not exist, bedrock copies /system/etc/bedrock/world and adds the repos from /system/etc/bedrock/repos.toml. After that, /data is authoritative. The in-image world is a record of what the image contains; the /data world is what the user has decided to run next.
+
+What works on-device
+
+· Plan editing. install, remove, upgrade, downgrade, pin all work; they edit /data/bedrock/world.
+· Build. build works; it composes into /data/bedrock/staging.
+· Flash. apply works if the flasher can write the inactive slot (A/B) or stage into recovery (A-only). This is the same flasher as on a PC.
+· Self-update. Works via the split layout described in Self-update.
+
+What does not work on-device
+
+· Installing tracked apps into a running system. A running Android cannot write to /system, so installing an APK into the system partition happens by flashing a new image, not by live install. install adds the package to the plan; apply composes and flashes. There is no live system-APK install.
+· Removing an app from a running system. Same reason: remove edits the plan; apply composes and flashes an image without it.
+· Forcing tracked enforcement at the package-manager level. bedrock's tracked mode is a build-time database declaration, not a PackageManager policy. A user with root can uninstall anything. Treat tracked as "bedrock manages this across updates," not "the OS prevents its removal."
+
+Repository layout
+
+The bedrock repo
+
+```
+bedrock/
+├── bedrock/                        # package files
+│   ├── android.pkg                 # versioned metapackage, 8–18
+│   ├── android-base.pkg
+│   ├── android-framework.pkg
+│   ├── android-runtime.pkg
+│   ├── android-apex.pkg
+│   ├── aosp-ui.pkg
+│   ├── aosp-systemui.pkg
+│   ├── aosp-launcher.pkg
+│   ├── aosp-keyboard.pkg
+│   ├── aosp-settings.pkg
+│   ├── aosp-webview.pkg
+│   ├── bedrock.pkg
+│   ├── bedrock-flasher.pkg
+│   ├── google.pkg
+│   └── microg.pkg
+├── sources.toml                    # GSI URLs and hashes, arm64, 8–18
+├── repo.toml                       # repo metadata and signing key
+├── grabbers/
+│   ├── gsi.sh
+│   ├── github.sh
+│   ├── apk.sh
+│   └── file.sh
+├── schemas/
+│   ├── package.schema.json
+│   ├── repo.schema.json
+│   └── sources.schema.json
+├── scripts/
+│   └── bedrock.sh                  # bootstrap installer
+├── test/
+│   ├── schema/                     # validate all .pkg files
+│   └── boot/                       # cuttlefish / qemu boot tests
+├── docs/
+└── README.md
+```
+
+A third-party repo
+
+```
+my-rom-repo/
+├── bedrock/
+│   ├── my-ui.pkg
+│   ├── my-apps.pkg
+│   └── android.pkg                 # optional override of the base
+├── sources.toml
+├── repo.toml
+├── grabbers/                       # optional custom grabbers
+│   └── my-grabber.sh
+└── README.md
+```
+
+A note on system_ext and product
+
+Android 10 and later may ship system_ext and product as separate partitions or flattened into system.img. bedrock's position is that the image being built is the source of truth: if the source GSI has them flattened, the composed image has them flattened; if they are separate images, the repo must ship packages for them and the flasher must write them. A repo that supports both layouts declares it in repo.toml and the flasher picks based on the device. This is the one partition-layout decision bedrock does not defer.
+
+Contributing
+
+Adding a package
+
+1. Create bedrock/<name>.pkg following the package file format.
+2. Add any new sources to sources.toml with a pinned sha256.
+3. Validate: check-jsonschema --schemafile schemas/package.schema.json bedrock/*.pkg.
+4. Build a test image with your package in the plan: bedrock install <name>@<ver> && bedrock build.
+5. Verify: bedrock verify system.img.
+6. Boot it in Cuttlefish or QEMU: test/boot/run.sh system.img.
+7. Open a pull request.
+
+Adding a grabber
+
+1. Copy the closest built-in grabber from grabbers/.
+2. Implement the contract: verify hash, preserve xattrs and fs_config, write only into $OUT, exit nonzero on failure.
+3. Add a test in test/grabbers/ that runs it against a known source and checks the output.
+4. Document it in the grabber table.
+
+Testing
+
+· test/schema/ validates every package file against the JSON Schema.
+· test/grabbers/ runs each grabber against a fixture and checks the output tree, xattrs, and fs_config.
+· test/boot/ composes images for every supported Android version, boots them in Cuttlefish, and checks that the device reaches boot_completed and that adb shell works.
+
+The boot tests are the important ones. A package that validates against the schema and produces a well-formed image can still fail to boot. Nothing ships without booting.
+
+License
+
+Apache-2.0. See LICENSE.

@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/ifan855/bedrock/schemas/package.schema.json",
+  "title": "bedrock package file (.pkg)",
+  "type": "object",
+  "required": ["schema", "package", "version"],
+  "properties": {
+    "schema": { "const": 1 },
+    "package": {
+      "type": "object",
+      "required": ["name", "description"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "description": { "type": "string" },
+        "license": { "type": "string" },
+        "homepage": { "type": "string" }
+      }
+    },
+    "version": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "description": "version string, or \"*\" for a rule expanded against the repo's sources" },
+          "depends": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*(@[A-Za-z0-9.*-]+)?$" }
+          },
+          "compat": {
+            "type": ["object", "null"],
+            "properties": {
+              "framework_min": { "type": "integer", "minimum": 8, "maximum": 18 },
+              "framework_max": { "type": "integer", "minimum": 8, "maximum": 18 }
+            }
+          },
+          "conflicts": { "type": "array", "items": { "type": "string" } },
+          "grab": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["source", "to"],
+              "properties": {
+                "source": {
+                  "oneOf": [
+                    { "type": "string", "description": "named source from sources.toml; $version is substituted" },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": { "enum": ["gsi", "github", "apk", "file"] },
+                        "url": { "type": "string" },
+                        "sha256": { "type": "string" },
+                        "arch": { "type": "string" },
+                        "grabber": { "type": "string" },
+                        "ref": { "type": "string" }
+                      },
+                      "required": ["kind"]
+                    }
+                  ]
+                },
+                "from": { "type": "string" },
+                "to": { "type": "string", "pattern": "^/" },
+                "type": { "enum": ["file", "tree", "apk"], "description": "\"mode\" is accepted as a deprecated alias" },
+                "mode": { "enum": ["file", "tree", "apk"], "description": "deprecated alias of type" },
+                "install_mode": { "enum": ["oneshot", "tracked", "lazily_tracked"] },
+                "include": { "type": "array", "items": { "type": "string" } },
+                "exclude": { "type": "array", "items": { "type": "string" } },
+                "grabber": { "type": "string" },
+                "args": { "type": "object", "description": "free-form table passed to the grabber as GRAB_ARGS" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+schema = 1
+
+[repo]
+name        = "bedrock"
+description = "Default bedrock repo: base system, AOSP UI, google/microg, bedrock itself (Android 8-18, arm64)"
+priority    = 100
+
+[repo.layout]
+# Google's GSI zips ship system_ext and product flattened inside system.img;
+# grab paths are written as they appear under a running system
+# (/system/system_ext/...). See docs/layout.md.
+system_ext = "flattened"
+product    = "flattened"
+
+[repo.signing]
+# Optional: set public_key and sign every .pkg with a detached .sig file:
+#   openssl dgst -sha256 -sign key.pem -out bedrock/android.pkg.sig bedrock/android.pkg
+# Users verify with: bedrock repo add bedrock <url> --key keys/repo.pub
+# public_key = "keys/repo.pub"

@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/ifan855/bedrock/schemas/sources.schema.json",
+  "title": "bedrock sources index (sources.toml)",
+  "type": "object",
+  "required": ["schema", "sources"],
+  "properties": {
+    "schema": { "const": 1 },
+    "sources": {
+      "type": "object",
+      "description": "keyed by name, e.g. \"gsi:18\"",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": { "enum": ["gsi", "github", "apk", "file"] },
+          "url": { "type": "string", "description": "empty = retired upstream; pin a mirror before building" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{0,64}$", "description": "empty = unpinned; build refuses unless BEDROCK_ALLOW_UNPINNED=1" },
+          "arch": { "type": "string" },
+          "grabber": { "type": "string" },
+          "ref": { "type": "string", "description": "for github sources" }
+        }
+      }
+    }
+  }
+}
