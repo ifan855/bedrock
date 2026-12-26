@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq git curl e2fsprogs fuse2fs attr fakeroot unzip zip
+
+      - name: Syntax check every script
+        run: |
+          bash -n scripts/bedrock.sh
+          bash -n scripts/bedrock-flash.sh
+          for f in grabbers/*.sh; do bash -n "$f"; done
+
+      - name: Package schema + resolver smoke test (offline)
+        run: bash test/schema/run.sh
+
+      - name: Grabber fixture test (fixture ext4 GSI)
+        run: bash test/grabbers/run.sh
+
+      - name: Doctor (informational)
+        run: bash scripts/bedrock.sh doctor || true
