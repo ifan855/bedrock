@@ -1,0 +1,12 @@
+staging/
+cache/
+*.img
+*.img.bedrock-meta.json
+*.img.data-apps/
+bedrock.sh.sha256.tmp
+history.json
+repos.json
+packages.json
+sources.json
+repo.json
+__pycache__/
