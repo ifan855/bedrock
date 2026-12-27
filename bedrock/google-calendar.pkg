@@ -8,10 +8,12 @@ description = "Google Calendar (app and sync provider) from the GMS GSI"
 license     = "Proprietary (Google)"
 
 # Include globs cover the app-name variants GMS GSIs have used over the years.
+# CalendarProvider itself comes from aosp-providers (now a dependency): the
+# Google app alone, without the provider, stores nothing.
 
 [[version]]
 id      = "*"
-depends = ["android@$version", "google-framework@$version"]
+depends = ["android@$version", "google-framework@$version", "aosp-providers@$version"]
 
 [[version.grab]]
 source       = "gms-gsi:$version"

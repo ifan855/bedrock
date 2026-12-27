@@ -1,0 +1,25 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-easteregg"
+description = "AOSP EasterEgg (com.android.egg)"
+license     = "Apache-2.0"
+
+# EasterEgg (packages/apps/EasterEgg), in handheld_system.mk; linked from Settings > About.
+# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+
+[[version]]
+id      = "*"
+depends = ["android@$version"]
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/EasterEgg*", "priv-app/EasterEgg*", "product/app/EasterEgg*",
+           "product/priv-app/EasterEgg*", "system_ext/app/EasterEgg*",
+           "system_ext/priv-app/EasterEgg*"]

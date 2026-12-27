@@ -1,0 +1,85 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-system-apps"
+description = "AOSP privileged system support apps (installer, resolver, keychain, provisioning, VPN dialogs)"
+license     = "Apache-2.0"
+
+# Grouped miscellany of privileged support apps with no launcher icon, from handheld_system.mk / media_system.mk / base_system.mk / media_system_ext.mk (StatementService).
+# PermissionController is included for <=9 (from 10 it is the com.android.permission APEX via android-apex); the Bluetooth app likewise only matches pre-APEX releases (<=13); ProxyHandler only matches recent releases.
+# Pulled in by the android metapackage; depends on aosp-providers (avoids a cycle, see aosp-providers).
+# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+
+[[version]]
+id      = "*"
+depends = ["aosp-providers@$version"]
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/PackageInstaller*", "priv-app/PackageInstaller*", "product/app/PackageInstaller*",
+           "product/priv-app/PackageInstaller*", "system_ext/app/PackageInstaller*",
+           "system_ext/priv-app/PackageInstaller*", "app/IntentResolver*",
+           "priv-app/IntentResolver*", "product/app/IntentResolver*",
+           "product/priv-app/IntentResolver*", "system_ext/app/IntentResolver*",
+           "system_ext/priv-app/IntentResolver*", "app/KeyChain*", "priv-app/KeyChain*",
+           "product/app/KeyChain*", "product/priv-app/KeyChain*", "system_ext/app/KeyChain*",
+           "system_ext/priv-app/KeyChain*", "app/CertInstaller*", "priv-app/CertInstaller*",
+           "product/app/CertInstaller*", "product/priv-app/CertInstaller*",
+           "system_ext/app/CertInstaller*", "system_ext/priv-app/CertInstaller*",
+           "app/ManagedProvisioning*", "priv-app/ManagedProvisioning*",
+           "product/app/ManagedProvisioning*", "product/priv-app/ManagedProvisioning*",
+           "system_ext/app/ManagedProvisioning*", "system_ext/priv-app/ManagedProvisioning*",
+           "app/CaptivePortalLogin*", "priv-app/CaptivePortalLogin*",
+           "product/app/CaptivePortalLogin*", "product/priv-app/CaptivePortalLogin*",
+           "system_ext/app/CaptivePortalLogin*", "system_ext/priv-app/CaptivePortalLogin*",
+           "app/VpnDialogs*", "priv-app/VpnDialogs*", "product/app/VpnDialogs*",
+           "product/priv-app/VpnDialogs*", "system_ext/app/VpnDialogs*",
+           "system_ext/priv-app/VpnDialogs*", "app/CompanionDeviceManager*",
+           "priv-app/CompanionDeviceManager*", "product/app/CompanionDeviceManager*",
+           "product/priv-app/CompanionDeviceManager*", "system_ext/app/CompanionDeviceManager*",
+           "system_ext/priv-app/CompanionDeviceManager*", "app/FusedLocation*",
+           "priv-app/FusedLocation*", "product/app/FusedLocation*",
+           "product/priv-app/FusedLocation*", "system_ext/app/FusedLocation*",
+           "system_ext/priv-app/FusedLocation*", "app/InputDevices*", "priv-app/InputDevices*",
+           "product/app/InputDevices*", "product/priv-app/InputDevices*",
+           "system_ext/app/InputDevices*", "system_ext/priv-app/InputDevices*", "app/Shell*",
+           "priv-app/Shell*", "product/app/Shell*", "product/priv-app/Shell*",
+           "system_ext/app/Shell*", "system_ext/priv-app/Shell*", "app/LocalTransport*",
+           "priv-app/LocalTransport*", "product/app/LocalTransport*",
+           "product/priv-app/LocalTransport*", "system_ext/app/LocalTransport*",
+           "system_ext/priv-app/LocalTransport*", "app/SharedStorageBackup*",
+           "priv-app/SharedStorageBackup*", "product/app/SharedStorageBackup*",
+           "product/priv-app/SharedStorageBackup*", "system_ext/app/SharedStorageBackup*",
+           "system_ext/priv-app/SharedStorageBackup*", "app/StatementService*",
+           "priv-app/StatementService*", "product/app/StatementService*",
+           "product/priv-app/StatementService*", "system_ext/app/StatementService*",
+           "system_ext/priv-app/StatementService*", "app/MtpService*", "priv-app/MtpService*",
+           "product/app/MtpService*", "product/priv-app/MtpService*", "system_ext/app/MtpService*",
+           "system_ext/priv-app/MtpService*", "app/BasicDreams*", "priv-app/BasicDreams*",
+           "product/app/BasicDreams*", "product/priv-app/BasicDreams*",
+           "system_ext/app/BasicDreams*", "system_ext/priv-app/BasicDreams*", "app/HTMLViewer*",
+           "priv-app/HTMLViewer*", "product/app/HTMLViewer*", "product/priv-app/HTMLViewer*",
+           "system_ext/app/HTMLViewer*", "system_ext/priv-app/HTMLViewer*", "app/PacProcessor*",
+           "priv-app/PacProcessor*", "product/app/PacProcessor*", "product/priv-app/PacProcessor*",
+           "system_ext/app/PacProcessor*", "system_ext/priv-app/PacProcessor*",
+           "app/ProxyHandler*", "priv-app/ProxyHandler*", "product/app/ProxyHandler*",
+           "product/priv-app/ProxyHandler*", "system_ext/app/ProxyHandler*",
+           "system_ext/priv-app/ProxyHandler*", "app/Traceur*", "priv-app/Traceur*",
+           "product/app/Traceur*", "product/priv-app/Traceur*", "system_ext/app/Traceur*",
+           "system_ext/priv-app/Traceur*", "app/vr*", "priv-app/vr*", "product/app/vr*",
+           "product/priv-app/vr*", "system_ext/app/vr*", "system_ext/priv-app/vr*",
+           "app/PermissionController*", "priv-app/PermissionController*",
+           "product/app/PermissionController*", "product/priv-app/PermissionController*",
+           "system_ext/app/PermissionController*", "system_ext/priv-app/PermissionController*",
+           "app/Bluetooth*", "priv-app/Bluetooth*", "product/app/Bluetooth*",
+           "product/priv-app/Bluetooth*", "system_ext/app/Bluetooth*",
+           "system_ext/priv-app/Bluetooth*", "app/BluetoothMidiService*",
+           "priv-app/BluetoothMidiService*", "product/app/BluetoothMidiService*",
+           "product/priv-app/BluetoothMidiService*", "system_ext/app/BluetoothMidiService*",
+           "system_ext/priv-app/BluetoothMidiService*"]

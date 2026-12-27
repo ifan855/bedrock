@@ -158,8 +158,10 @@ bedrock apply               # plan → build → verify → flash, one step
 
 The default repo ships a complete Google family grabbed from Google's GMS-flavored GSI — Play Services (`google-gmscore`), the **Play Store** (`google-vending`), Calendar, Contacts with the account sync adapter, the Google text-to-speech engine, and the GMS extension services Play Services needs. One metapackage pulls it all in:
 
+`aosp-apps` bundles the remaining AOSP apps (Camera, Gallery, Dialer, Contacts, Calendar, Clock, Messaging, Music, DocumentsUI and the Tier 2 additions) from the plain GSI, and the Tier 0 providers/telephony plumbing rides along with `android` itself:
+
 ```sh
-bedrock install android@18 aosp-ui@18 google@18
+bedrock install android@18 aosp-ui@18 aosp-apps@18 google@18
 bedrock plan                # review what lands in the image
 bedrock apply
 ```
@@ -273,7 +275,7 @@ A bedrock repository is a git repository with a `bedrock/` directory. That's the
 └── README.md
 ```
 
-The default repo — [ifan855/bedrock](https://github.com/ifan855/bedrock) — ships the five core packages, the AOSP UI packages, the `google` family and `microg`, and bedrock itself, covering Android 8 through 18.
+The default repo — [ifan855/bedrock](https://github.com/ifan855/bedrock) — ships the core packages, the AOSP Tier 0 system plumbing (`aosp-providers`, `aosp-telephony`, `aosp-system-apps`), the AOSP UI (`aosp-ui`) and app (`aosp-apps`) bundles, the `google` family and `microg`, and bedrock itself, covering Android 8 through 18.
 
 ### Adding a repository
 
@@ -724,12 +726,23 @@ bedrock/
 │   ├── android-framework.pkg
 │   ├── android-runtime.pkg
 │   ├── android-apex.pkg
+│   ├── android-product.pkg         # product partition config trees (10+)
+│   ├── android-systemext.pkg       # system_ext partition config trees (10+)
+│   ├── aosp-providers.pkg          # Tier 0 content providers (in android meta)
+│   ├── aosp-telephony.pkg          # Tier 0 telephony stack (in android meta)
+│   ├── aosp-system-apps.pkg        # Tier 0 privileged support apps (in android meta)
+│   ├── aosp-printing.pkg           # optional printing stack
 │   ├── aosp-ui.pkg
 │   ├── aosp-systemui.pkg
 │   ├── aosp-launcher.pkg
 │   ├── aosp-keyboard.pkg
 │   ├── aosp-settings.pkg
 │   ├── aosp-webview.pkg
+│   ├── aosp-apps.pkg               # AOSP apps metapackage (Tier 1 + Tier 2)
+│   ├── aosp-camera.pkg             # Camera2
+│   ├── aosp-gallery.pkg            # Gallery2
+│   ├── aosp-dialer.pkg             # Dialer (+ aosp-contacts/-calendar/-clock/
+│   ├── aosp-messaging.pkg          #   -music/-documentsui, themepicker,
 │   ├── google.pkg                  # GApps metapackage
 │   ├── google-framework.pkg        # GMS framework bits: permissions, sysconfig
 │   ├── google-gmscore.pkg          # Google Play Services

@@ -1,0 +1,102 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-devicediagnostics"
+description = "AOSP DeviceDiagnostics and DeviceAsWebcam"
+license     = "Apache-2.0"
+
+# DeviceDiagnostics and DeviceAsWebcam (packages/apps/DeviceDiagnostics, packages/apps/DeviceAsWebcam), in handheld_system.mk in recent releases; optional grabs because they land at different releases (DeviceAsWebcam first).
+# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+
+[[version]]
+id      = "14"
+depends = ["android@14"]
+compat  = { framework_min = 14, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/DeviceDiagnostics*", "priv-app/DeviceDiagnostics*",
+           "product/app/DeviceDiagnostics*", "product/priv-app/DeviceDiagnostics*",
+           "system_ext/app/DeviceDiagnostics*", "system_ext/priv-app/DeviceDiagnostics*",
+           "app/DeviceAsWebcam*", "priv-app/DeviceAsWebcam*", "product/app/DeviceAsWebcam*",
+           "product/priv-app/DeviceAsWebcam*", "system_ext/app/DeviceAsWebcam*",
+           "system_ext/priv-app/DeviceAsWebcam*"]
+args         = { optional = "true" }
+[[version]]
+id      = "15"
+depends = ["android@15"]
+compat  = { framework_min = 14, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/DeviceDiagnostics*", "priv-app/DeviceDiagnostics*",
+           "product/app/DeviceDiagnostics*", "product/priv-app/DeviceDiagnostics*",
+           "system_ext/app/DeviceDiagnostics*", "system_ext/priv-app/DeviceDiagnostics*",
+           "app/DeviceAsWebcam*", "priv-app/DeviceAsWebcam*", "product/app/DeviceAsWebcam*",
+           "product/priv-app/DeviceAsWebcam*", "system_ext/app/DeviceAsWebcam*",
+           "system_ext/priv-app/DeviceAsWebcam*"]
+args         = { optional = "true" }
+[[version]]
+id      = "16"
+depends = ["android@16"]
+compat  = { framework_min = 14, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/DeviceDiagnostics*", "priv-app/DeviceDiagnostics*",
+           "product/app/DeviceDiagnostics*", "product/priv-app/DeviceDiagnostics*",
+           "system_ext/app/DeviceDiagnostics*", "system_ext/priv-app/DeviceDiagnostics*",
+           "app/DeviceAsWebcam*", "priv-app/DeviceAsWebcam*", "product/app/DeviceAsWebcam*",
+           "product/priv-app/DeviceAsWebcam*", "system_ext/app/DeviceAsWebcam*",
+           "system_ext/priv-app/DeviceAsWebcam*"]
+args         = { optional = "true" }
+[[version]]
+id      = "17"
+depends = ["android@17"]
+compat  = { framework_min = 14, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/DeviceDiagnostics*", "priv-app/DeviceDiagnostics*",
+           "product/app/DeviceDiagnostics*", "product/priv-app/DeviceDiagnostics*",
+           "system_ext/app/DeviceDiagnostics*", "system_ext/priv-app/DeviceDiagnostics*",
+           "app/DeviceAsWebcam*", "priv-app/DeviceAsWebcam*", "product/app/DeviceAsWebcam*",
+           "product/priv-app/DeviceAsWebcam*", "system_ext/app/DeviceAsWebcam*",
+           "system_ext/priv-app/DeviceAsWebcam*"]
+args         = { optional = "true" }
+[[version]]
+id      = "18"
+depends = ["android@18"]
+compat  = { framework_min = 14, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/DeviceDiagnostics*", "priv-app/DeviceDiagnostics*",
+           "product/app/DeviceDiagnostics*", "product/priv-app/DeviceDiagnostics*",
+           "system_ext/app/DeviceDiagnostics*", "system_ext/priv-app/DeviceDiagnostics*",
+           "app/DeviceAsWebcam*", "priv-app/DeviceAsWebcam*", "product/app/DeviceAsWebcam*",
+           "product/priv-app/DeviceAsWebcam*", "system_ext/app/DeviceAsWebcam*",
+           "system_ext/priv-app/DeviceAsWebcam*"]
+args         = { optional = "true" }

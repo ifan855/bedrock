@@ -1,0 +1,181 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "android-systemext"
+description = "system_ext partition configuration (privapp permissions, overlays)"
+license     = "Apache-2.0"
+
+# system_ext *configuration* trees, version-locked like android-apex and pulled in by android@10+. Deliberately does not grab system_ext/app or system_ext/priv-app — those apps stay individually packaged (aosp-systemui, aosp-launcher, StorageManager via aosp-settings, ...). Grabs are optional so a GSI variant without a given tree still builds. Empty on 8/9 (no system_ext).
+
+[[version]]
+id      = "8"
+depends = []
+
+[[version]]
+id      = "9"
+depends = []
+
+[[version]]
+id      = "10"
+depends = []
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/system_ext/etc"
+to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/system_ext/overlay"
+to           = "/system/system_ext/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "11"
+depends = []
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/system_ext/etc"
+to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/system_ext/overlay"
+to           = "/system/system_ext/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "12"
+depends = []
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/system_ext/etc"
+to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/system_ext/overlay"
+to           = "/system/system_ext/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "13"
+depends = []
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/system_ext/etc"
+to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/system_ext/overlay"
+to           = "/system/system_ext/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "14"
+depends = []
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/system_ext/etc"
+to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/system_ext/overlay"
+to           = "/system/system_ext/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "15"
+depends = []
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/system_ext/etc"
+to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/system_ext/overlay"
+to           = "/system/system_ext/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "16"
+depends = []
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/system_ext/etc"
+to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/system_ext/overlay"
+to           = "/system/system_ext/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "17"
+depends = []
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/system_ext/etc"
+to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/system_ext/overlay"
+to           = "/system/system_ext/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "18"
+depends = []
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/system_ext/etc"
+to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/system_ext/overlay"
+to           = "/system/system_ext/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
