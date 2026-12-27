@@ -10,12 +10,13 @@ license     = "Proprietary (Google)"
 # Same app-name-variant tolerance as google-calendar. The contacts sync
 # adapter (com.google.android.syncadapters.contacts) is what keeps Google
 # account contacts syncing on an AOSP base — without it the app is a shell.
-# Marked optional: older GMS GSI generations do not ship the Google app,
-# and an AOSP Contacts is present in that case anyway.
+# Marked optional: older GMS GSI generations do not ship the Google app;
+# the AOSP aosp-contacts package (in aosp-apps) covers those builds.
+# ContactsProvider itself comes from aosp-providers (now a dependency).
 
 [[version]]
 id      = "*"
-depends = ["google-framework@$version"]
+depends = ["google-framework@$version", "aosp-providers@$version"]
 
 [[version.grab]]
 source       = "gms-gsi:$version"

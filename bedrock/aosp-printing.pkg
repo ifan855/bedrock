@@ -1,0 +1,32 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-printing"
+description = "AOSP printing (PrintSpooler, BuiltInPrintService, PrintRecommendationService)"
+license     = "Apache-2.0"
+
+# Printing stack from handheld_system.mk. Standalone optional package (in no metapackage), like aosp-webview: images without printing simply omit it.
+# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+
+[[version]]
+id      = "*"
+depends = ["android@$version"]
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/PrintSpooler*", "priv-app/PrintSpooler*", "product/app/PrintSpooler*",
+           "product/priv-app/PrintSpooler*", "system_ext/app/PrintSpooler*",
+           "system_ext/priv-app/PrintSpooler*", "app/BuiltInPrintService*",
+           "priv-app/BuiltInPrintService*", "product/app/BuiltInPrintService*",
+           "product/priv-app/BuiltInPrintService*", "system_ext/app/BuiltInPrintService*",
+           "system_ext/priv-app/BuiltInPrintService*", "app/PrintRecommendationService*",
+           "priv-app/PrintRecommendationService*", "product/app/PrintRecommendationService*",
+           "product/priv-app/PrintRecommendationService*",
+           "system_ext/app/PrintRecommendationService*",
+           "system_ext/priv-app/PrintRecommendationService*"]

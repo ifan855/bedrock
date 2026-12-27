@@ -1,0 +1,67 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-apps"
+description = "AOSP applications bundle (Camera, Gallery, Dialer, Contacts, Calendar, Clock, Messaging, Music, ...)"
+license     = "Apache-2.0"
+
+# Metapackage over the user-facing AOSP apps that live outside aosp-ui: the handheld_product/telephony_product/aosp_product apps plus Tier 2 additions. Per-version depends (like android/aosp-ui) because membership changes across 8-18 (Email drops after 10, CredentialManager/AccessibilityMenu arrive at 14, AvatarPicker at 16).
+# Orthogonal to google/microg: install with either, both (different package ids) or neither.
+
+[[version]]
+id      = "8"
+depends = ["aosp-camera@8", "aosp-gallery@8", "aosp-dialer@8", "aosp-contacts@8", "aosp-calendar@8", "aosp-clock@8", "aosp-messaging@8", "aosp-music@8", "aosp-documentsui@8", "aosp-themepicker@8", "aosp-livewallpapers@8", "aosp-wallpapercropper@8", "aosp-quicksearch@8", "aosp-emergencyinfo@8", "aosp-easteregg@8", "aosp-phototable@8", "aosp-email@8"]
+compat  = { framework_min = 8, framework_max = 8 }
+
+[[version]]
+id      = "9"
+depends = ["aosp-camera@9", "aosp-gallery@9", "aosp-dialer@9", "aosp-contacts@9", "aosp-calendar@9", "aosp-clock@9", "aosp-messaging@9", "aosp-music@9", "aosp-documentsui@9", "aosp-themepicker@9", "aosp-livewallpapers@9", "aosp-wallpapercropper@9", "aosp-quicksearch@9", "aosp-emergencyinfo@9", "aosp-easteregg@9", "aosp-phototable@9", "aosp-email@9"]
+compat  = { framework_min = 9, framework_max = 9 }
+
+[[version]]
+id      = "10"
+depends = ["aosp-camera@10", "aosp-gallery@10", "aosp-dialer@10", "aosp-contacts@10", "aosp-calendar@10", "aosp-clock@10", "aosp-messaging@10", "aosp-music@10", "aosp-documentsui@10", "aosp-themepicker@10", "aosp-livewallpapers@10", "aosp-wallpapercropper@10", "aosp-quicksearch@10", "aosp-emergencyinfo@10", "aosp-easteregg@10", "aosp-phototable@10", "aosp-email@10"]
+compat  = { framework_min = 10, framework_max = 10 }
+
+[[version]]
+id      = "11"
+depends = ["aosp-camera@11", "aosp-gallery@11", "aosp-dialer@11", "aosp-contacts@11", "aosp-calendar@11", "aosp-clock@11", "aosp-messaging@11", "aosp-music@11", "aosp-documentsui@11", "aosp-themepicker@11", "aosp-livewallpapers@11", "aosp-wallpapercropper@11", "aosp-quicksearch@11", "aosp-emergencyinfo@11", "aosp-easteregg@11", "aosp-phototable@11"]
+compat  = { framework_min = 11, framework_max = 11 }
+
+[[version]]
+id      = "12"
+depends = ["aosp-camera@12", "aosp-gallery@12", "aosp-dialer@12", "aosp-contacts@12", "aosp-calendar@12", "aosp-clock@12", "aosp-messaging@12", "aosp-music@12", "aosp-documentsui@12", "aosp-themepicker@12", "aosp-livewallpapers@12", "aosp-wallpapercropper@12", "aosp-quicksearch@12", "aosp-emergencyinfo@12", "aosp-easteregg@12", "aosp-phototable@12"]
+compat  = { framework_min = 12, framework_max = 12 }
+
+[[version]]
+id      = "13"
+depends = ["aosp-camera@13", "aosp-gallery@13", "aosp-dialer@13", "aosp-contacts@13", "aosp-calendar@13", "aosp-clock@13", "aosp-messaging@13", "aosp-music@13", "aosp-documentsui@13", "aosp-themepicker@13", "aosp-livewallpapers@13", "aosp-wallpapercropper@13", "aosp-quicksearch@13", "aosp-emergencyinfo@13", "aosp-easteregg@13", "aosp-phototable@13"]
+compat  = { framework_min = 13, framework_max = 13 }
+
+[[version]]
+id      = "14"
+depends = ["aosp-camera@14", "aosp-gallery@14", "aosp-dialer@14", "aosp-contacts@14", "aosp-calendar@14", "aosp-clock@14", "aosp-messaging@14", "aosp-music@14", "aosp-documentsui@14", "aosp-themepicker@14", "aosp-livewallpapers@14", "aosp-wallpapercropper@14", "aosp-quicksearch@14", "aosp-emergencyinfo@14", "aosp-easteregg@14", "aosp-phototable@14", "aosp-accessibilitymenu@14", "aosp-credentialmanager@14", "aosp-devicediagnostics@14"]
+compat  = { framework_min = 14, framework_max = 14 }
+
+[[version]]
+id      = "15"
+depends = ["aosp-camera@15", "aosp-gallery@15", "aosp-dialer@15", "aosp-contacts@15", "aosp-calendar@15", "aosp-clock@15", "aosp-messaging@15", "aosp-music@15", "aosp-documentsui@15", "aosp-themepicker@15", "aosp-livewallpapers@15", "aosp-wallpapercropper@15", "aosp-quicksearch@15", "aosp-emergencyinfo@15", "aosp-easteregg@15", "aosp-phototable@15", "aosp-accessibilitymenu@15", "aosp-credentialmanager@15", "aosp-devicediagnostics@15"]
+compat  = { framework_min = 15, framework_max = 15 }
+
+[[version]]
+id      = "16"
+depends = ["aosp-camera@16", "aosp-gallery@16", "aosp-dialer@16", "aosp-contacts@16", "aosp-calendar@16", "aosp-clock@16", "aosp-messaging@16", "aosp-music@16", "aosp-documentsui@16", "aosp-themepicker@16", "aosp-livewallpapers@16", "aosp-wallpapercropper@16", "aosp-quicksearch@16", "aosp-emergencyinfo@16", "aosp-easteregg@16", "aosp-phototable@16", "aosp-accessibilitymenu@16", "aosp-credentialmanager@16", "aosp-devicediagnostics@16", "aosp-avatarpicker@16"]
+compat  = { framework_min = 16, framework_max = 16 }
+
+[[version]]
+id      = "17"
+depends = ["aosp-camera@17", "aosp-gallery@17", "aosp-dialer@17", "aosp-contacts@17", "aosp-calendar@17", "aosp-clock@17", "aosp-messaging@17", "aosp-music@17", "aosp-documentsui@17", "aosp-themepicker@17", "aosp-livewallpapers@17", "aosp-wallpapercropper@17", "aosp-quicksearch@17", "aosp-emergencyinfo@17", "aosp-easteregg@17", "aosp-phototable@17", "aosp-accessibilitymenu@17", "aosp-credentialmanager@17", "aosp-devicediagnostics@17", "aosp-avatarpicker@17"]
+compat  = { framework_min = 17, framework_max = 17 }
+
+[[version]]
+id      = "18"
+depends = ["aosp-camera@18", "aosp-gallery@18", "aosp-dialer@18", "aosp-contacts@18", "aosp-calendar@18", "aosp-clock@18", "aosp-messaging@18", "aosp-music@18", "aosp-documentsui@18", "aosp-themepicker@18", "aosp-livewallpapers@18", "aosp-wallpapercropper@18", "aosp-quicksearch@18", "aosp-emergencyinfo@18", "aosp-easteregg@18", "aosp-phototable@18", "aosp-accessibilitymenu@18", "aosp-credentialmanager@18", "aosp-devicediagnostics@18", "aosp-avatarpicker@18"]
+compat  = { framework_min = 18, framework_max = 18 }
+

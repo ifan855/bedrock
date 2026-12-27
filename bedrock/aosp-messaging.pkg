@@ -1,0 +1,170 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-messaging"
+description = "AOSP Messaging SMS app (com.android.messaging)"
+license     = "Apache-2.0"
+
+# messaging (packages/apps/Messaging) is in aosp_product.mk from Android 11; on 8-10 GSIs it comes via device/generic/common GSI wiring, so those grabs are optional.
+# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# Needs MmsService (aosp-telephony) and TelephonyProvider (aosp-providers).
+
+[[version]]
+id      = "8"
+depends = ["android@8", "aosp-telephony@8", "aosp-providers@8"]
+compat  = { framework_min = 8, framework_max = 8 }
+
+[[version.grab]]
+source       = "gsi:8"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+args         = { optional = "true" }
+[[version]]
+id      = "9"
+depends = ["android@9", "aosp-telephony@9", "aosp-providers@9"]
+compat  = { framework_min = 9, framework_max = 9 }
+
+[[version.grab]]
+source       = "gsi:9"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+args         = { optional = "true" }
+[[version]]
+id      = "10"
+depends = ["android@10", "aosp-telephony@10", "aosp-providers@10"]
+compat  = { framework_min = 10, framework_max = 10 }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+args         = { optional = "true" }
+[[version]]
+id      = "11"
+depends = ["android@11", "aosp-telephony@11", "aosp-providers@11"]
+compat  = { framework_min = 11, framework_max = 11 }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+[[version]]
+id      = "12"
+depends = ["android@12", "aosp-telephony@12", "aosp-providers@12"]
+compat  = { framework_min = 12, framework_max = 12 }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+[[version]]
+id      = "13"
+depends = ["android@13", "aosp-telephony@13", "aosp-providers@13"]
+compat  = { framework_min = 13, framework_max = 13 }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+[[version]]
+id      = "14"
+depends = ["android@14", "aosp-telephony@14", "aosp-providers@14"]
+compat  = { framework_min = 14, framework_max = 14 }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+[[version]]
+id      = "15"
+depends = ["android@15", "aosp-telephony@15", "aosp-providers@15"]
+compat  = { framework_min = 15, framework_max = 15 }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+[[version]]
+id      = "16"
+depends = ["android@16", "aosp-telephony@16", "aosp-providers@16"]
+compat  = { framework_min = 16, framework_max = 16 }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+[[version]]
+id      = "17"
+depends = ["android@17", "aosp-telephony@17", "aosp-providers@17"]
+compat  = { framework_min = 17, framework_max = 17 }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]
+[[version]]
+id      = "18"
+depends = ["android@18", "aosp-telephony@18", "aosp-providers@18"]
+compat  = { framework_min = 18, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/messaging*", "priv-app/messaging*", "product/app/messaging*",
+           "product/priv-app/messaging*", "system_ext/app/messaging*",
+           "system_ext/priv-app/messaging*"]

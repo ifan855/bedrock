@@ -25,8 +25,8 @@ if ! "$B" repo add local "file://$ROOT" >/dev/null 2>&1; then fail "repo add"; f
 if "$B" repo sync local >/dev/null 2>&1; then pass "repo sync (parses all .pkg files)"; else fail "repo sync"; fi
 
 PJ="$TMPHOME/repos/local/packages.json"
-if [ -f "$PJ" ] && jq -e '. | length >= 19' "$PJ" >/dev/null 2>&1; then
-  pass "index has >= 19 packages"
+if [ -f "$PJ" ] && jq -e '. | length >= 50' "$PJ" >/dev/null 2>&1; then
+  pass "index has >= 50 packages"
 else fail "packages.json missing or incomplete"; fi
 
 if jq -e '.[] | select(.name == "android-base") | .versions | (has("8") and has("9") and has("18"))' "$PJ" >/dev/null 2>&1; then
@@ -80,6 +80,10 @@ if printf '%s' "$DEPS_OUT" | grep -q android-base@18; then pass "depends tree"; 
 if "$B" rdepends android-base 2>/dev/null | grep -q android; then pass "rdepends"; else fail "rdepends"; fi
 
 if "$B" doctor --json >/dev/null 2>&1; then :; fi
+
+"$B" install aosp-apps@18 >/dev/null 2>&1 && pass "install aosp-apps@18" || fail "install aosp-apps"
+"$B" plan --json 2>/dev/null | jq -e '[.packages[].name] | index("aosp-providers") != null and index("aosp-camera") != null and index("aosp-telephony") != null' >/dev/null \
+  && pass "plan includes Tier 0 plumbing (via android) and aosp-apps (camera)" || fail "plan Tier 0/aosp-apps closure"
 
 rm -rf "$TMPHOME"
 echo

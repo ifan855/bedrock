@@ -1,0 +1,24 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-camera"
+description = "AOSP Camera2 camera app (com.android.camera2)"
+license     = "Apache-2.0"
+
+# Camera2 (packages/apps/Camera2), in handheld_product.mk on 10+ and in the system image before that.
+# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+
+[[version]]
+id      = "*"
+depends = ["android@$version"]
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/Camera2*", "priv-app/Camera2*", "product/app/Camera2*",
+           "product/priv-app/Camera2*", "system_ext/app/Camera2*", "system_ext/priv-app/Camera2*"]

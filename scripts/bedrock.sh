@@ -726,12 +726,15 @@ _resolver_visit(){ # NAME WANTVER REQUIRED_BY
   if [ -n "${R_VER[$name]:-}" ] && [ "${R_VER[$name]}" != "$ver" ]; then
     die2 "'$name' is already in the plan at ${R_VER[$name]}, but '$by' requires $name@$ver. Version-locked base packages move together: change android@N or use exact pins."
   fi
-  if [ -z "${R_VER[$name]:-}" ]; then
-    R_VER[$name]="$ver"
-    R_META[$name]="$meta"
-    R_ORDER+=("$name")
-    [ "$name" != "android" ] || R_FW="$ver"
-  fi
+  # Already fully resolved on an earlier visit: its deps were traversed then,
+  # so don't walk them again. Without this, diamond-heavy graphs (every
+  # google-*/aosp-* package depends on android@N, which now pulls the Tier 0
+  # packages) re-traverse the whole subtree per referencing package.
+  if [ -n "${R_VER[$name]:-}" ]; then unset "R_VISITING[$name]"; return 0; fi
+  R_VER[$name]="$ver"
+  R_META[$name]="$meta"
+  R_ORDER+=("$name")
+  [ "$name" != "android" ] || R_FW="$ver"
   local dep dname dver
   while IFS= read -r dep; do
     [ -n "$dep" ] || continue

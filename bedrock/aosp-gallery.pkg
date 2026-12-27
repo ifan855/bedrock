@@ -1,0 +1,26 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-gallery"
+description = "AOSP Gallery2 photo gallery (com.android.gallery3d)"
+license     = "Apache-2.0"
+
+# Gallery2 (packages/apps/Gallery2), in handheld_product.mk on 10+ and in the system image before that.
+# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# Depends on aosp-wallpapercropper for the set-wallpaper crop flow.
+
+[[version]]
+id      = "*"
+depends = ["android@$version", "aosp-wallpapercropper@$version"]
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/Gallery2*", "priv-app/Gallery2*", "product/app/Gallery2*",
+           "product/priv-app/Gallery2*", "system_ext/app/Gallery2*",
+           "system_ext/priv-app/Gallery2*"]

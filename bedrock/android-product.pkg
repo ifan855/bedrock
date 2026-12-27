@@ -1,0 +1,307 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "android-product"
+description = "Product partition configuration (permissions, preinstalled-packages, APN config, media, overlays)"
+license     = "Apache-2.0"
+
+# Product partition *configuration* trees (flattened into system.img in GSIs), version-locked like android-apex and pulled in by android@10+. Deliberately does not grab product/app or product/priv-app — those are the individually packaged choice apps (aosp-* Tier 1, google-*). Grabs are optional so a GSI variant without a given tree still builds. Empty on 8/9 (no product partition).
+
+[[version]]
+id      = "8"
+depends = []
+
+[[version]]
+id      = "9"
+depends = []
+
+[[version]]
+id      = "10"
+depends = []
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/product/etc"
+to           = "/system/product/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/product/media"
+to           = "/system/product/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/product/overlay"
+to           = "/system/product/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/product/framework"
+to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "11"
+depends = []
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/product/etc"
+to           = "/system/product/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/product/media"
+to           = "/system/product/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/product/overlay"
+to           = "/system/product/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/product/framework"
+to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "12"
+depends = []
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/product/etc"
+to           = "/system/product/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/product/media"
+to           = "/system/product/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/product/overlay"
+to           = "/system/product/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/product/framework"
+to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "13"
+depends = []
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/product/etc"
+to           = "/system/product/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/product/media"
+to           = "/system/product/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/product/overlay"
+to           = "/system/product/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/product/framework"
+to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "14"
+depends = []
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/product/etc"
+to           = "/system/product/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/product/media"
+to           = "/system/product/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/product/overlay"
+to           = "/system/product/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/product/framework"
+to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "15"
+depends = []
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/product/etc"
+to           = "/system/product/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/product/media"
+to           = "/system/product/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/product/overlay"
+to           = "/system/product/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/product/framework"
+to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "16"
+depends = []
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/product/etc"
+to           = "/system/product/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/product/media"
+to           = "/system/product/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/product/overlay"
+to           = "/system/product/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/product/framework"
+to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "17"
+depends = []
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/product/etc"
+to           = "/system/product/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/product/media"
+to           = "/system/product/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/product/overlay"
+to           = "/system/product/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/product/framework"
+to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version]]
+id      = "18"
+depends = []
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/product/etc"
+to           = "/system/product/etc"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/product/media"
+to           = "/system/product/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/product/overlay"
+to           = "/system/product/overlay"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/product/framework"
+to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = "true" }
+

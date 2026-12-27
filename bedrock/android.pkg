@@ -7,50 +7,54 @@ name        = "android"
 description = "Android base system (version-locked metapackage)"
 license     = "Apache-2.0"
 
-# android contributes no files of its own; it pins the four base packages
-# together at one version. android@N installs android-base/runtime/framework/apex@N.
-# APEX modules exist from Android 10 onward, so versions 8 and 9 do not pull android-apex.
+# android contributes no files of its own; it pins the base layer together at one version.
+# android@N installs android-base/runtime/framework@N, the AOSP Tier 0 plumbing
+# (aosp-providers, aosp-telephony, aosp-system-apps — unconditional in a stock handheld
+# GSI, hence depends=[] inside those packages to avoid a cycle back to this metapackage),
+# and from Android 10 android-apex, android-product and android-systemext.
+# APEX modules and the product/system_ext partitions exist from Android 10 onward,
+# so versions 8 and 9 do not pull them.
 
 [[version]]
 id      = "8"
-depends = ["android-base@8", "android-runtime@8", "android-framework@8"]
+depends = ["android-base@8", "android-runtime@8", "android-framework@8", "aosp-providers@8", "aosp-telephony@8", "aosp-system-apps@8"]
 
 [[version]]
 id      = "9"
-depends = ["android-base@9", "android-runtime@9", "android-framework@9"]
+depends = ["android-base@9", "android-runtime@9", "android-framework@9", "aosp-providers@9", "aosp-telephony@9", "aosp-system-apps@9"]
 
 [[version]]
 id      = "10"
-depends = ["android-base@10", "android-runtime@10", "android-framework@10", "android-apex@10"]
+depends = ["android-base@10", "android-runtime@10", "android-framework@10", "android-apex@10", "android-product@10", "android-systemext@10", "aosp-providers@10", "aosp-telephony@10", "aosp-system-apps@10"]
 
 [[version]]
 id      = "11"
-depends = ["android-base@11", "android-runtime@11", "android-framework@11", "android-apex@11"]
+depends = ["android-base@11", "android-runtime@11", "android-framework@11", "android-apex@11", "android-product@11", "android-systemext@11", "aosp-providers@11", "aosp-telephony@11", "aosp-system-apps@11"]
 
 [[version]]
 id      = "12"
-depends = ["android-base@12", "android-runtime@12", "android-framework@12", "android-apex@12"]
+depends = ["android-base@12", "android-runtime@12", "android-framework@12", "android-apex@12", "android-product@12", "android-systemext@12", "aosp-providers@12", "aosp-telephony@12", "aosp-system-apps@12"]
 
 [[version]]
 id      = "13"
-depends = ["android-base@13", "android-runtime@13", "android-framework@13", "android-apex@13"]
+depends = ["android-base@13", "android-runtime@13", "android-framework@13", "android-apex@13", "android-product@13", "android-systemext@13", "aosp-providers@13", "aosp-telephony@13", "aosp-system-apps@13"]
 
 [[version]]
 id      = "14"
-depends = ["android-base@14", "android-runtime@14", "android-framework@14", "android-apex@14"]
+depends = ["android-base@14", "android-runtime@14", "android-framework@14", "android-apex@14", "android-product@14", "android-systemext@14", "aosp-providers@14", "aosp-telephony@14", "aosp-system-apps@14"]
 
 [[version]]
 id      = "15"
-depends = ["android-base@15", "android-runtime@15", "android-framework@15", "android-apex@15"]
+depends = ["android-base@15", "android-runtime@15", "android-framework@15", "android-apex@15", "android-product@15", "android-systemext@15", "aosp-providers@15", "aosp-telephony@15", "aosp-system-apps@15"]
 
 [[version]]
 id      = "16"
-depends = ["android-base@16", "android-runtime@16", "android-framework@16", "android-apex@16"]
+depends = ["android-base@16", "android-runtime@16", "android-framework@16", "android-apex@16", "android-product@16", "android-systemext@16", "aosp-providers@16", "aosp-telephony@16", "aosp-system-apps@16"]
 
 [[version]]
 id      = "17"
-depends = ["android-base@17", "android-runtime@17", "android-framework@17", "android-apex@17"]
+depends = ["android-base@17", "android-runtime@17", "android-framework@17", "android-apex@17", "android-product@17", "android-systemext@17", "aosp-providers@17", "aosp-telephony@17", "aosp-system-apps@17"]
 
 [[version]]
 id      = "18"
-depends = ["android-base@18", "android-runtime@18", "android-framework@18", "android-apex@18"]
+depends = ["android-base@18", "android-runtime@18", "android-framework@18", "android-apex@18", "android-product@18", "android-systemext@18", "aosp-providers@18", "aosp-telephony@18", "aosp-system-apps@18"]

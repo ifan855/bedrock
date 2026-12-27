@@ -1,0 +1,57 @@
+# bedrock package file — see README.md (Package files) and schemas/package.schema.json
+
+schema = 1
+
+[package]
+name        = "aosp-avatarpicker"
+description = "AOSP AvatarPicker (com.android.avatarpicker)"
+license     = "Apache-2.0"
+
+# AvatarPicker (packages/apps/AvatarPicker), in handheld_system_ext.mk from Android 16 behind RELEASE_AVATAR_PICKER_APP, hence the optional grab.
+# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+
+[[version]]
+id      = "16"
+depends = ["android@16"]
+compat  = { framework_min = 16, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/AvatarPicker*", "priv-app/AvatarPicker*", "product/app/AvatarPicker*",
+           "product/priv-app/AvatarPicker*", "system_ext/app/AvatarPicker*",
+           "system_ext/priv-app/AvatarPicker*"]
+args         = { optional = "true" }
+[[version]]
+id      = "17"
+depends = ["android@17"]
+compat  = { framework_min = 16, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/AvatarPicker*", "priv-app/AvatarPicker*", "product/app/AvatarPicker*",
+           "product/priv-app/AvatarPicker*", "system_ext/app/AvatarPicker*",
+           "system_ext/priv-app/AvatarPicker*"]
+args         = { optional = "true" }
+[[version]]
+id      = "18"
+depends = ["android@18"]
+compat  = { framework_min = 16, framework_max = 18 }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/AvatarPicker*", "priv-app/AvatarPicker*", "product/app/AvatarPicker*",
+           "product/priv-app/AvatarPicker*", "system_ext/app/AvatarPicker*",
+           "system_ext/priv-app/AvatarPicker*"]
+args         = { optional = "true" }

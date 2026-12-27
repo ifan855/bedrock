@@ -4,13 +4,18 @@ schema = 1
 
 [package]
 name        = "aosp-settings"
-description = "AOSP Settings and SettingsIntelligence (settings search)"
+description = "AOSP Settings, SettingsIntelligence (settings search), StorageManager and Provision"
 license     = "Apache-2.0"
 
 # The Settings* include catches Settings itself everywhere and, on Android 9,
 # SettingsIntelligence too (it sits in /system/priv-app there). From Android 10
 # SettingsIntelligence moved to system_ext; that grab is optional so a GSI that
 # omits it still builds, just without settings search.
+# StorageManager (Settings > Storage backend, handheld_system_ext from 11, product
+# on 10, priv-app on 8/9) and Provision (first-boot completer, same trajectory) are
+# folded into this package like SettingsIntelligence: settings-linked support apps
+# nobody installs separately. Their grabs use the /system-union pattern (cf.
+# google-calendar) and are optional, so a GSI variant without them still builds.
 
 [[version]]
 id      = "8"
@@ -25,6 +30,15 @@ type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
 
+[[version.grab]]
+source       = "gsi:8"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
+args         = { optional = "true" }
+
 [[version]]
 id      = "9"
 depends = ["android@9"]
@@ -37,6 +51,15 @@ to           = "/system/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+[[version.grab]]
+source       = "gsi:9"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
+args         = { optional = "true" }
 
 [[version]]
 id      = "10"
@@ -58,6 +81,24 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
 args         = { optional = "true" }
 
 [[version]]
@@ -82,6 +123,24 @@ install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
 args         = { optional = "true" }
 
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
+args         = { optional = "true" }
+
 [[version]]
 id      = "12"
 depends = ["android@12"]
@@ -102,6 +161,24 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
 args         = { optional = "true" }
 
 [[version]]
@@ -126,6 +203,24 @@ install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
 args         = { optional = "true" }
 
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
+args         = { optional = "true" }
+
 [[version]]
 id      = "14"
 depends = ["android@14"]
@@ -146,6 +241,24 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
 args         = { optional = "true" }
 
 [[version]]
@@ -170,6 +283,24 @@ install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
 args         = { optional = "true" }
 
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
+args         = { optional = "true" }
+
 [[version]]
 id      = "16"
 depends = ["android@16"]
@@ -190,6 +321,24 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
 args         = { optional = "true" }
 
 [[version]]
@@ -214,6 +363,24 @@ install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
 args         = { optional = "true" }
 
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
+args         = { optional = "true" }
+
 [[version]]
 id      = "18"
 depends = ["android@18"]
@@ -234,4 +401,22 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system"
+to           = "/system"
+type         = "tree"
+install_mode = "tracked"
+include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
 args         = { optional = "true" }

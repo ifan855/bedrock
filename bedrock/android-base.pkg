@@ -12,6 +12,8 @@ license     = "Apache-2.0"
 # rule covers all versions the repo has a gsi:* source for; $version is
 # substituted at sync time.
 # /system/xbin is optional: several GSIs do not ship it.
+# /system/media (boot animation, audio) and /system/overlay (RROs) are likewise
+# grabbed here as unconditional system-partition trees, optional for GSIs that omit them.
 
 [[version]]
 id      = "*"
@@ -57,5 +59,19 @@ type         = "tree"
 source       = "gsi:$version"
 from         = "/system/xbin"
 to           = "/system/xbin"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/media"
+to           = "/system/media"
+type         = "tree"
+args         = { optional = "true" }
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/overlay"
+to           = "/system/overlay"
 type         = "tree"
 args         = { optional = "true" }

@@ -2,7 +2,7 @@ schema = 1
 
 [repo]
 name        = "bedrock"
-description = "Default bedrock repo: base system, AOSP UI, google/microg, bedrock itself (Android 8-18, arm64)"
+description = "Default bedrock repo: base system (incl. AOSP providers/telephony plumbing), AOSP UI + apps, google/microg, bedrock itself (Android 8-18, arm64)"
 priority    = 100
 
 [repo.layout]
