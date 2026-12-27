@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "android"
 description = "Android base system (version-locked metapackage)"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 # android contributes no files of its own; it pins the four base packages
 # together at one version. android@N installs android-base/runtime/framework/apex@N.

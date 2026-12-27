@@ -306,7 +306,7 @@ schema = 1
 [package]
 name        = "android-framework"
 description = "Android framework jars and services"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 [[version]]
 id      = "*"
@@ -321,7 +321,7 @@ mode   = "tree"
 
 ### Fields
 
-**`[package]`** — identity and metadata. `name` must match the filename stem.
+**`[package]`** — identity and metadata. `name` must match the filename stem, and `license` names the license of the content the package delivers — not bedrock's own (see [License](#license)).
 
 **`[[version]]`** — one per supported version. `id` is a version string (`"8"`, `"18"`) or `"*"` for a rule that applies to every version the package has a source for. When `id = "*"`, `$version` in any string field is substituted with the concrete version at sync time.
 
@@ -348,7 +348,7 @@ schema = 1
 [package]
 name        = "android"
 description = "Android base system"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 [[version]]
 id      = "18"
@@ -377,7 +377,7 @@ schema = 1
 [package]
 name        = "android-runtime"
 description = "ART: libart, dex2oat, app_process"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 [[version]]
 id      = "8"
@@ -416,7 +416,7 @@ schema = 1
 [package]
 name        = "aosp-systemui"
 description = "AOSP SystemUI"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 [[version]]
 id      = "18"
@@ -439,7 +439,7 @@ schema = 1
 [package]
 name        = "aosp-ui"
 description = "AOSP user interface bundle"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 [[version]]
 id      = "18"
@@ -811,6 +811,6 @@ The boot tests are the important ones. A package that validates against the sche
 
 bedrock is free software, released under the **GNU General Public License v3.0** (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
 
-Everything bedrock itself is — the `bedrock` script, the flasher, the grabbers, and the package recipes in `bedrock/` — is GPL-3.0-or-later.
+Everything bedrock itself is — the `bedrock` script, the flasher, the grabbers, and the package recipes in `bedrock/` — is GPL-3.0-or-later. One thing deliberately is not: the *content* bedrock composes into images. The GPL covers the tool and its recipes, not the artifacts it downloads and reassembles.
 
-One thing deliberately is not: the *content* bedrock composes into images. The base system and AOSP UI are grabbed from Google's GSIs, and the Google apps from the GMS GSI; that content remains under its own upstream licenses (Apache 2.0 for AOSP, Google's terms for GMS). The GPL covers the tool and its recipes, not the artifacts it downloads and reassembles — if you redistribute an image you built, the upstream licenses of everything in it come with it.
+Each package file says which is which: the `license` field in `[package]` names the license of the content that package delivers — Apache-2.0 for the AOSP base and UI packages and for microG/FakeStore, Google's proprietary terms for the GMS apps, and GPL-3.0-or-later only for bedrock's own packages. If you redistribute an image you built, the upstream licenses of everything in it come with it.

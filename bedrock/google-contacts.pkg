@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "google-contacts"
 description = "Google Contacts (app and contacts sync adapter) from the GMS GSI"
-license     = "GPL-3.0-or-later"
+license     = "Proprietary (Google)"
 
 # Same app-name-variant tolerance as google-calendar. The contacts sync
 # adapter (com.google.android.syncadapters.contacts) is what keeps Google

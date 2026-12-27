@@ -5,8 +5,10 @@ schema = 1
 [package]
 name        = "google"
 description = "Google apps bundle from Google's GMS GSI (Play Services, Play Store, Calendar, Contacts, TTS)"
-license     = "GPL-3.0-or-later"
+license     = "Proprietary (Google)"
 
+# NB: the license field names the license of the delivered content —
+# Google's proprietary terms for GMS apps, not bedrock's own GPL.
 # Metapackage over the google-* packages; everything is grabbed from Google's
 # GMS-flavored GSI (source 'gms-gsi:$version'). Conflicts with microg — a plan
 # may contain exactly one of google, microg, or neither.

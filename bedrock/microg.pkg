@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "microg"
 description = "microG Services + FakeStore (open Play Services reimplementation)"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 # APKs are pinned to the microG v0.3.19.252432 release with sha256.
 # lazily_tracked: both APKs are installed to /data by the flasher (pm install)

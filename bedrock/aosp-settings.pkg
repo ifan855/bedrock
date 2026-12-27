@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "aosp-settings"
 description = "AOSP Settings and SettingsIntelligence (settings search)"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 # The Settings* include catches Settings itself everywhere and, on Android 9,
 # SettingsIntelligence too (it sits in /system/priv-app there). From Android 10

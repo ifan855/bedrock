@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "aosp-webview"
 description = "AOSP WebView provider (com.android.webview)"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 # lazily_tracked: installed to /data by the flasher after flashing, and dropped
 # from bedrock's tracking if the user uninstalls it. See docs/install-modes.md.

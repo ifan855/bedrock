@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "aosp-ui"
 description = "AOSP user interface bundle (SystemUI, Launcher, Keyboard, Settings)"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 # Metapackage: pins the four AOSP UI apps to the running Android version.
 

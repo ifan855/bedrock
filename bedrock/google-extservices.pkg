@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "google-extservices"
 description = "Google extension services (GoogleExtServices, GoogleExtShared) required by Play Services"
-license     = "GPL-3.0-or-later"
+license     = "Proprietary (Google)"
 
 # GMS infrastructure, not user-facing apps: com.google.android.ext.services
 # carries the extension points Play Services registers against (notification

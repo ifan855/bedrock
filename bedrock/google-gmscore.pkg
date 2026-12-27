@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "google-gmscore"
 description = "Google Play Services (GmsCore) and Google Services Framework"
-license     = "GPL-3.0-or-later"
+license     = "Proprietary (Google)"
 
 # Both priv-apps live side by side in /system/priv-app on GMS GSIs.
 

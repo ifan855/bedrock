@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "google-tts"
 description = "Speech Services by Google (text-to-speech engine) from the GMS GSI"
-license     = "GPL-3.0-or-later"
+license     = "Proprietary (Google)"
 
 # AOSP GSIs ship no usable TTS engine; Google's (com.google.android.tts) is
 # the standard replacement and what TalkBack, navigation and screen readers

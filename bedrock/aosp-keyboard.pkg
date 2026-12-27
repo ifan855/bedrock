@@ -5,7 +5,7 @@ schema = 1
 [package]
 name        = "aosp-keyboard"
 description = "AOSP keyboard (LatinIME) and its native library"
-license     = "GPL-3.0-or-later"
+license     = "Apache-2.0"
 
 # LatinIME has lived at /system/app/LatinIME in every release 8-18.
 # Its JNI library libjni_latinime*.so lives in /system/lib64 (a 32-bit copy in
