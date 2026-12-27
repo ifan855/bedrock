@@ -47,6 +47,54 @@ built image's root is the content of `tree/system/` — system-as-root — so
 flattened system_ext content appears at the image root as `system_ext/...`,
 exactly like the source GSI. `bedrock verify` checks this layout.
 
+## Choosing where a grab lands: `partition`
+
+Writing the destination out by hand means repeating the same prefix in every
+grab of a package (`/system/priv-app/X`, `/system/product/priv-app/Y`, ...) and
+getting the `from` side wrong when a path moves between releases. A grab can
+instead declare the container it belongs to:
+
+```toml
+[[version.grab]]
+source    = "gsi:$version"
+partition = "priv-app"
+from      = "/system/priv-app"       # optional: defaults to the container
+to        = "Settings"               # relative to the container: /system/priv-app/Settings
+include   = ["Settings*"]
+type      = "tree"
+```
+
+`partition` is optional and expands at sync time:
+
+| partition             | container            |
+|-----------------------|----------------------|
+| `system`              | `/system`            |
+| `app`                 | `/system/app`        |
+| `priv-app`            | `/system/priv-app`   |
+| `product`             | `/system/product`    |
+| `product/app`         | `/system/product/app`|
+| `product/priv-app`    | `/system/product/priv-app` |
+| `system_ext`          | `/system/system_ext` |
+| `system_ext/app`      | `/system/system_ext/app` |
+| `system_ext/priv-app` | `/system/system_ext/priv-app` |
+| `data`                | `/data/app`          |
+
+Rules: `to` is joined to the container unless it starts with `/`; `from`
+defaults to the container (written as it appears under a running system); an
+unknown value is a sync error, never a silent fallback. `partition = "data"`
+additionally implies `type = "apk"` and `install_mode = "oneshot"` — the app is
+diverted out of the image and installed onto /data by the flasher (see
+docs/install-modes.md). Omitting `partition` keeps the old behaviour, so
+package files that spell out both paths keep working unchanged.
+
+Packages in this repo that used to sweep several containers with one union glob
+(`from = "/system"` + `include = ["app/Foo*", "priv-app/Bar*"]`) now carry one
+grab per partition, each `optional = true`. The union had to disappear: a glob
+cannot express "different destination per partition", and one missed match in a
+union glob failed the whole grab. The cost is that a package can now match
+nothing at all — `bedrock build` warns `package ... contributed no files` in
+that case rather than shipping a silent hole.
+
 ## Third-party repos
 
 A repo that supports both layouts declares it in `repo.toml` (`layout`), and

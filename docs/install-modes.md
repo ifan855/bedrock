@@ -35,14 +35,37 @@ system provider on every device, and microG's FakeStore needs signature
 spoofing (or privileged install) for full functionality. Choose `tracked` when
 you need the app to be a real system component.
 
+## Choosing the destination with `partition`
+
+`install_mode` says *whether* a grab is tracked; the grab's destination says
+where it would land, and `partition` is shorthand for the common containers
+(`app`, `priv-app`, `product/priv-app`, `system_ext/app`, `data`, ...). It
+expands to `to`/`from` at sync time and is optional — see docs/layout.md for the
+table. `partition = "data"` implies `type = "apk"` and `install_mode =
+"oneshot"`, so this is all a /data app needs:
+
+```toml
+[[version.grab]]
+source    = "gsi:$version"
+partition = "data"
+from      = "/system/priv-app/SomeApp/SomeApp.apk"
+to        = "SomeApp.apk"
+```
+
+The `to` name is what the flasher installs; the payload is staged under
+`<image>.data-apps/<package>/` with a `manifest.jsonl` entry.
+
 ## Which packages use what (this repo)
 
 - `aosp-systemui`, `aosp-launcher`, `aosp-keyboard`, `aosp-settings`:
   `tracked` (system components).
 - `google-gmscore`, `google-vending`, `google-calendar`, `google-framework`:
   `tracked` (GMS priv-apps must be in the image).
+- `google-extservices`: `tracked` (the extensions framework jar must be in the
+  image; as a /data app it was never on the classpath).
 - `aosp-webview`: `lazily_tracked` (README: user choice is fine) → /data.
-- `microg`: `lazily_tracked` (GmsCore + FakeStore) → /data.
+- `microg`: `lazily_tracked` (GmsCore + FakeStore) → /data, declared with
+  `partition = "data"`.
 
 ## minSdk / compat
 

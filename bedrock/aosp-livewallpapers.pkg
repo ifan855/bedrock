@@ -8,7 +8,11 @@ description = "AOSP live wallpapers and LiveWallpapersPicker"
 license     = "Apache-2.0"
 
 # LiveWallpapersPicker plus the built-in live-wallpaper modules, from generic_system.mk (picker) and the base_system shipping-API lists (wallpapers).
-# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# One grab per partition (partition = "app"|"priv-app"|"product/*"|"system_ext/*"): the module's
+# partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so every
+# location is covered and whichever the GSI actually ships is the one that lands. The grabs are optional
+# because a given release ships the app in only one of them; if none match, build warns that the package
+# contributed nothing instead of writing a partial image silently. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
 
 [[version]]
 id      = "*"
@@ -16,28 +20,90 @@ depends = ["android@$version"]
 
 [[version.grab]]
 source       = "gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["Galaxy4*",
+                "HoloSpiralWallpaper*",
+                "LiveWallpapers*",
+                "LiveWallpapersPicker*",
+                "MagicSmokeWallpapers*",
+                "NoiseField*",
+                "PhaseBeam*",
+                "VisualizationWallpapers*"]
 install_mode = "tracked"
-include      = ["app/LiveWallpapersPicker*", "priv-app/LiveWallpapersPicker*",
-           "product/app/LiveWallpapersPicker*", "product/priv-app/LiveWallpapersPicker*",
-           "system_ext/app/LiveWallpapersPicker*", "system_ext/priv-app/LiveWallpapersPicker*",
-           "app/LiveWallpapers*", "priv-app/LiveWallpapers*", "product/app/LiveWallpapers*",
-           "product/priv-app/LiveWallpapers*", "system_ext/app/LiveWallpapers*",
-           "system_ext/priv-app/LiveWallpapers*", "app/Galaxy4*", "priv-app/Galaxy4*",
-           "product/app/Galaxy4*", "product/priv-app/Galaxy4*", "system_ext/app/Galaxy4*",
-           "system_ext/priv-app/Galaxy4*", "app/MagicSmokeWallpapers*",
-           "priv-app/MagicSmokeWallpapers*", "product/app/MagicSmokeWallpapers*",
-           "product/priv-app/MagicSmokeWallpapers*", "system_ext/app/MagicSmokeWallpapers*",
-           "system_ext/priv-app/MagicSmokeWallpapers*", "app/NoiseField*", "priv-app/NoiseField*",
-           "product/app/NoiseField*", "product/priv-app/NoiseField*", "system_ext/app/NoiseField*",
-           "system_ext/priv-app/NoiseField*", "app/PhaseBeam*", "priv-app/PhaseBeam*",
-           "product/app/PhaseBeam*", "product/priv-app/PhaseBeam*", "system_ext/app/PhaseBeam*",
-           "system_ext/priv-app/PhaseBeam*", "app/VisualizationWallpapers*",
-           "priv-app/VisualizationWallpapers*", "product/app/VisualizationWallpapers*",
-           "product/priv-app/VisualizationWallpapers*", "system_ext/app/VisualizationWallpapers*",
-           "system_ext/priv-app/VisualizationWallpapers*", "app/HoloSpiralWallpaper*",
-           "priv-app/HoloSpiralWallpaper*", "product/app/HoloSpiralWallpaper*",
-           "product/priv-app/HoloSpiralWallpaper*", "system_ext/app/HoloSpiralWallpaper*",
-           "system_ext/priv-app/HoloSpiralWallpaper*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Galaxy4*",
+                "HoloSpiralWallpaper*",
+                "LiveWallpapers*",
+                "LiveWallpapersPicker*",
+                "MagicSmokeWallpapers*",
+                "NoiseField*",
+                "PhaseBeam*",
+                "VisualizationWallpapers*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/app"
+type         = "tree"
+include      = ["Galaxy4*",
+                "HoloSpiralWallpaper*",
+                "LiveWallpapers*",
+                "LiveWallpapersPicker*",
+                "MagicSmokeWallpapers*",
+                "NoiseField*",
+                "PhaseBeam*",
+                "VisualizationWallpapers*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Galaxy4*",
+                "HoloSpiralWallpaper*",
+                "LiveWallpapers*",
+                "LiveWallpapersPicker*",
+                "MagicSmokeWallpapers*",
+                "NoiseField*",
+                "PhaseBeam*",
+                "VisualizationWallpapers*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Galaxy4*",
+                "HoloSpiralWallpaper*",
+                "LiveWallpapers*",
+                "LiveWallpapersPicker*",
+                "MagicSmokeWallpapers*",
+                "NoiseField*",
+                "PhaseBeam*",
+                "VisualizationWallpapers*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Galaxy4*",
+                "HoloSpiralWallpaper*",
+                "LiveWallpapers*",
+                "LiveWallpapersPicker*",
+                "MagicSmokeWallpapers*",
+                "NoiseField*",
+                "PhaseBeam*",
+                "VisualizationWallpapers*"]
+install_mode = "tracked"
+args         = { optional = true }

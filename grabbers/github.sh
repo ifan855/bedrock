@@ -99,6 +99,27 @@ keep_path(){
   if [ -z "$GRAB_INCLUDE" ]; then return 0; fi
   ancestor_match "$p" "$GRAB_INCLUDE"
 }
+prune_tree(){ # TREE INCLUDE EXCLUDE — keeps matched paths and their parents
+  local tree="$1" inc="$2" exc="$3" p cur
+  [ -d "$tree" ] || return 0
+  [ -n "$inc$exc" ] || return 0
+  local -A keep=()
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if [ -n "$exc" ] && ancestor_match "$p" "$exc"; then continue; fi
+    if [ -z "$inc" ] || ancestor_match "$p" "$inc"; then
+      cur="$p"
+      while :; do
+        keep["$cur"]=1
+        case "$cur" in */*) cur="${cur%/*}" ;; *) break ;; esac
+      done
+    fi
+  done < <( cd "$tree" && find . -mindepth 1 | sed 's|^\./||' )
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    [ -n "${keep[$p]:-}" ] || rm -rf "$tree/$p"
+  done < <( cd "$tree" && find . -mindepth 1 | sed 's|^\./||' | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2- )
+}
 
 case "$GRAB_MODE" in
   file)
@@ -111,11 +132,7 @@ case "$GRAB_MODE" in
     TMP_OUT_DIR="$(mktemp -d "$OUT/.gh-tmp-XXXXXX")"
     cp -a "$SRC" "$TMP_OUT_DIR/tree"
     TREE="$TMP_OUT_DIR/tree"
-    while IFS= read -r p; do
-      p="${p#./}"
-      [ -n "$p" ] || continue
-      keep_path "$p" || rm -rf "$TREE/$p"
-    done < <( cd "$TREE" && find . -mindepth 1 | sed 's|^\./||' | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2- )
+    prune_tree "$TREE" "$GRAB_INCLUDE" "$GRAB_EXCLUDE"
     mkdir -p "$(dirname "$OUT_PATH")"
     [ -n "$(ls -A "$TREE" 2>/dev/null)" ] || { say "include/exclude matched nothing; nothing copied"; exit 0; }
     cp -a "$TREE/." "$OUT_PATH/"

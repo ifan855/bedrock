@@ -19,9 +19,18 @@ depends = ["google-framework@$version"]
 
 [[version.grab]]
 source       = "gms-gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["GoogleTTS*",
+                "SpeechServicesByGoogle*"]
 install_mode = "tracked"
 args         = { optional = true }
-include      = ["priv-app/GoogleTTS*", "app/GoogleTTS*", "priv-app/SpeechServicesByGoogle*", "app/SpeechServicesByGoogle*"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["GoogleTTS*",
+                "SpeechServicesByGoogle*"]
+install_mode = "tracked"
+args         = { optional = true }

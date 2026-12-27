@@ -8,7 +8,11 @@ description = "AOSP printing (PrintSpooler, BuiltInPrintService, PrintRecommenda
 license     = "Apache-2.0"
 
 # Printing stack from handheld_system.mk. Standalone optional package (in no metapackage), like aosp-webview: images without printing simply omit it.
-# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# One grab per partition (partition = "app"|"priv-app"|"product/*"|"system_ext/*"): the module's
+# partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so every
+# location is covered and whichever the GSI actually ships is the one that lands. The grabs are optional
+# because a given release ships the app in only one of them; if none match, build warns that the package
+# contributed nothing instead of writing a partial image silently. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
 
 [[version]]
 id      = "*"
@@ -16,17 +20,60 @@ depends = ["android@$version"]
 
 [[version.grab]]
 source       = "gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["BuiltInPrintService*",
+                "PrintRecommendationService*",
+                "PrintSpooler*"]
 install_mode = "tracked"
-include      = ["app/PrintSpooler*", "priv-app/PrintSpooler*", "product/app/PrintSpooler*",
-           "product/priv-app/PrintSpooler*", "system_ext/app/PrintSpooler*",
-           "system_ext/priv-app/PrintSpooler*", "app/BuiltInPrintService*",
-           "priv-app/BuiltInPrintService*", "product/app/BuiltInPrintService*",
-           "product/priv-app/BuiltInPrintService*", "system_ext/app/BuiltInPrintService*",
-           "system_ext/priv-app/BuiltInPrintService*", "app/PrintRecommendationService*",
-           "priv-app/PrintRecommendationService*", "product/app/PrintRecommendationService*",
-           "product/priv-app/PrintRecommendationService*",
-           "system_ext/app/PrintRecommendationService*",
-           "system_ext/priv-app/PrintRecommendationService*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["BuiltInPrintService*",
+                "PrintRecommendationService*",
+                "PrintSpooler*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/app"
+type         = "tree"
+include      = ["BuiltInPrintService*",
+                "PrintRecommendationService*",
+                "PrintSpooler*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["BuiltInPrintService*",
+                "PrintRecommendationService*",
+                "PrintSpooler*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["BuiltInPrintService*",
+                "PrintRecommendationService*",
+                "PrintSpooler*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["BuiltInPrintService*",
+                "PrintRecommendationService*",
+                "PrintSpooler*"]
+install_mode = "tracked"
+args         = { optional = true }

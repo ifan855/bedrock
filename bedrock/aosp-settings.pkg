@@ -32,12 +32,57 @@ include      = ["Settings*"]
 
 [[version.grab]]
 source       = "gsi:8"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "9"
@@ -54,12 +99,57 @@ include      = ["Settings*"]
 
 [[version.grab]]
 source       = "gsi:9"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "10"
@@ -68,11 +158,21 @@ compat  = { framework_min = 10, framework_max = 10 }
 
 [[version.grab]]
 source       = "gsi:10"
-from         = "/system/priv-app"
-to           = "/system/priv-app"
+partition    = "system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+# Settings itself moved to system_ext with the rest of the AOSP system apps;
+# a GSI that keeps it (or SettingsProvider) in priv-app is still covered here.
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Settings*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:10"
@@ -81,25 +181,77 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:10"
-from         = "/system"
-to           = "/system"
+partition    = "product/app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:10"
-from         = "/system"
-to           = "/system"
+partition    = "product/priv-app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "11"
@@ -108,11 +260,21 @@ compat  = { framework_min = 11, framework_max = 11 }
 
 [[version.grab]]
 source       = "gsi:11"
-from         = "/system/priv-app"
-to           = "/system/priv-app"
+partition    = "system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+# Settings itself moved to system_ext with the rest of the AOSP system apps;
+# a GSI that keeps it (or SettingsProvider) in priv-app is still covered here.
+
+[[version.grab]]
+source       = "gsi:11"
+partition    = "priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Settings*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:11"
@@ -121,25 +283,77 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:11"
-from         = "/system"
-to           = "/system"
+partition    = "product/app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:11"
-from         = "/system"
-to           = "/system"
+partition    = "product/priv-app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+partition    = "app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "12"
@@ -148,11 +362,21 @@ compat  = { framework_min = 12, framework_max = 12 }
 
 [[version.grab]]
 source       = "gsi:12"
-from         = "/system/priv-app"
-to           = "/system/priv-app"
+partition    = "system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+# Settings itself moved to system_ext with the rest of the AOSP system apps;
+# a GSI that keeps it (or SettingsProvider) in priv-app is still covered here.
+
+[[version.grab]]
+source       = "gsi:12"
+partition    = "priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Settings*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:12"
@@ -161,25 +385,77 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:12"
-from         = "/system"
-to           = "/system"
+partition    = "product/app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:12"
-from         = "/system"
-to           = "/system"
+partition    = "product/priv-app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+partition    = "app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "13"
@@ -188,11 +464,21 @@ compat  = { framework_min = 13, framework_max = 13 }
 
 [[version.grab]]
 source       = "gsi:13"
-from         = "/system/priv-app"
-to           = "/system/priv-app"
+partition    = "system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+# Settings itself moved to system_ext with the rest of the AOSP system apps;
+# a GSI that keeps it (or SettingsProvider) in priv-app is still covered here.
+
+[[version.grab]]
+source       = "gsi:13"
+partition    = "priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Settings*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:13"
@@ -201,25 +487,77 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:13"
-from         = "/system"
-to           = "/system"
+partition    = "product/app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:13"
-from         = "/system"
-to           = "/system"
+partition    = "product/priv-app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+partition    = "app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "14"
@@ -228,11 +566,21 @@ compat  = { framework_min = 14, framework_max = 14 }
 
 [[version.grab]]
 source       = "gsi:14"
-from         = "/system/priv-app"
-to           = "/system/priv-app"
+partition    = "system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+# Settings itself moved to system_ext with the rest of the AOSP system apps;
+# a GSI that keeps it (or SettingsProvider) in priv-app is still covered here.
+
+[[version.grab]]
+source       = "gsi:14"
+partition    = "priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Settings*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:14"
@@ -241,25 +589,77 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:14"
-from         = "/system"
-to           = "/system"
+partition    = "product/app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:14"
-from         = "/system"
-to           = "/system"
+partition    = "product/priv-app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+partition    = "app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "15"
@@ -268,11 +668,21 @@ compat  = { framework_min = 15, framework_max = 15 }
 
 [[version.grab]]
 source       = "gsi:15"
-from         = "/system/priv-app"
-to           = "/system/priv-app"
+partition    = "system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+# Settings itself moved to system_ext with the rest of the AOSP system apps;
+# a GSI that keeps it (or SettingsProvider) in priv-app is still covered here.
+
+[[version.grab]]
+source       = "gsi:15"
+partition    = "priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Settings*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:15"
@@ -281,25 +691,77 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:15"
-from         = "/system"
-to           = "/system"
+partition    = "product/app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:15"
-from         = "/system"
-to           = "/system"
+partition    = "product/priv-app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+partition    = "app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "16"
@@ -308,11 +770,21 @@ compat  = { framework_min = 16, framework_max = 16 }
 
 [[version.grab]]
 source       = "gsi:16"
-from         = "/system/priv-app"
-to           = "/system/priv-app"
+partition    = "system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+# Settings itself moved to system_ext with the rest of the AOSP system apps;
+# a GSI that keeps it (or SettingsProvider) in priv-app is still covered here.
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Settings*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:16"
@@ -321,25 +793,77 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:16"
-from         = "/system"
-to           = "/system"
+partition    = "product/app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:16"
-from         = "/system"
-to           = "/system"
+partition    = "product/priv-app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "17"
@@ -348,11 +872,21 @@ compat  = { framework_min = 17, framework_max = 17 }
 
 [[version.grab]]
 source       = "gsi:17"
-from         = "/system/priv-app"
-to           = "/system/priv-app"
+partition    = "system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+# Settings itself moved to system_ext with the rest of the AOSP system apps;
+# a GSI that keeps it (or SettingsProvider) in priv-app is still covered here.
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Settings*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:17"
@@ -361,25 +895,77 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:17"
-from         = "/system"
-to           = "/system"
+partition    = "product/app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:17"
-from         = "/system"
-to           = "/system"
+partition    = "product/priv-app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version]]
 id      = "18"
@@ -388,11 +974,21 @@ compat  = { framework_min = 18, framework_max = 18 }
 
 [[version.grab]]
 source       = "gsi:18"
-from         = "/system/priv-app"
-to           = "/system/priv-app"
+partition    = "system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["Settings*"]
+
+# Settings itself moved to system_ext with the rest of the AOSP system apps;
+# a GSI that keeps it (or SettingsProvider) in priv-app is still covered here.
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "priv-app"
+type         = "tree"
+install_mode = "tracked"
+include      = ["Settings*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:18"
@@ -401,22 +997,74 @@ to           = "/system/system_ext/priv-app"
 type         = "tree"
 install_mode = "tracked"
 include      = ["SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:18"
-from         = "/system"
-to           = "/system"
+partition    = "product/app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["product/app/SettingsIntelligence*", "product/priv-app/SettingsIntelligence*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:18"
-from         = "/system"
-to           = "/system"
+partition    = "product/priv-app"
 type         = "tree"
+include      = ["SettingsIntelligence*"]
 install_mode = "tracked"
-include      = ["app/StorageManager*", "priv-app/StorageManager*", "product/app/StorageManager*", "product/priv-app/StorageManager*", "system_ext/app/StorageManager*", "system_ext/priv-app/StorageManager*", "app/Provision*", "priv-app/Provision*", "product/app/Provision*", "product/priv-app/Provision*", "system_ext/app/Provision*", "system_ext/priv-app/Provision*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "product/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Provision*",
+                "StorageManager*"]
+install_mode = "tracked"
+args         = { optional = true }

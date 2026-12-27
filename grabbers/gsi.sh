@@ -120,6 +120,7 @@ for IMG in "${IMGS[@]}"; do
   fi
   MP="$MNT/$BASE"
   mkdir -p "$MP"
+  # offset 1024: erofs superblock magic (0xE0F5E1E2); offset 1080: ext4 magic (0xEF53)
   FMAGIC="$(dd if="$RAWIMG" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"
   EMAGIC="$(dd if="$RAWIMG" bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')"
   if [ "$EMAGIC" = "e2e1f5e0" ]; then
@@ -130,33 +131,49 @@ for IMG in "${IMGS[@]}"; do
     else
       die "$BASE.img is erofs; install erofs-utils (erofsfuse)"
     fi
-  elif fuse2fs -o ro "$RAWIMG" "$MP" 2>/dev/null && [ -n "$(ls -A "$MP" 2>/dev/null)" ]; then
-    MOUNTED[$BASE]="$MP"; MOUNT_LIST+=("$MP")
-  else
-    (fusermount3 -u "$MP" 2>/dev/null || fusermount -u "$MP" 2>/dev/null || umount "$MP" 2>/dev/null) || true
-    if command -v debugfs >/dev/null 2>&1; then
-      say "WARNING: fuse2fs unavailable for $BASE.img; falling back to debugfs (SELinux labels and capabilities will be LOST on this grab)"
-      debugfs -R "rdump / $MP" "$RAWIMG" >/dev/null 2>&1 || die "debugfs rdump failed on $BASE.img"
+  elif [ "$FMAGIC" = "53ef" ]; then
+    if fuse2fs -o ro "$RAWIMG" "$MP" 2>/dev/null && [ -n "$(ls -A "$MP" 2>/dev/null)" ]; then
       MOUNTED[$BASE]="$MP"; MOUNT_LIST+=("$MP")
     else
-      die "cannot read $BASE.img: install fuse2fs (e2fsprogs-fuse) or debugfs"
+      (fusermount3 -u "$MP" 2>/dev/null || fusermount -u "$MP" 2>/dev/null || umount "$MP" 2>/dev/null) || true
+      if command -v debugfs >/dev/null 2>&1; then
+        say "WARNING: fuse2fs unavailable for $BASE.img; falling back to debugfs (SELinux labels and capabilities will be LOST on this grab)"
+        debugfs -R "rdump / $MP" "$RAWIMG" >/dev/null 2>&1 || die "debugfs rdump failed on $BASE.img"
+        MOUNTED[$BASE]="$MP"; MOUNT_LIST+=("$MP")
+      else
+        die "cannot read $BASE.img: install fuse2fs (e2fsprogs-fuse) or debugfs"
+      fi
     fi
+  else
+    # Not a filesystem image: GSI zips sometimes ship vbmeta.img (or a boot
+    # image) next to system.img. That is not an error — skip it and keep going.
+    say "skipping $BASE.img: not an ext4/erofs filesystem (magic at 1024: $EMAGIC)"
+    rm -f "$RAWIMG"
   fi
 done
+[ "${#MOUNTED[@]}" -gt 0 ] || die "no mountable filesystem image inside the GSI zip (found: ${IMGS[*]##*/})"
 
 # --------------------------------------- 4. resolve GRAB_FROM against the GSI
-# Grab paths are "running system" paths; try the flattened-in-system layout
-# first, then the separate-image layout.
+# Grab paths are "running system" paths. A GSI normally ships one system.img
+# with system_ext/product flattened inside (image root == /system root), but a
+# repo may also ship them as separate images; both layouts resolve here:
+#   /system/system_ext/X  -> system.img:system_ext/X   then system_ext.img:X
+#   /system/product/X     -> system.img:product/X      then product.img:X
+# The flattened candidate keeps the system_ext//product/ prefix — dropping it
+# would resolve to the *main* /etc, /framework, ... and silently grab the wrong
+# tree.
 resolve_candidates(){
   local f="$1"
   case "$f" in
-    /system/system_ext/*) printf 'system\t%s\nsystem_ext\t%s\n' "${f#/system/system_ext/}" "${f#/system/system_ext/}" ;;
-    /system/product/*)    printf 'system\t%s\nproduct\t%s\n'     "${f#/system/product/}"     "${f#/system/product/}" ;;
-    /system/vendor/*)     printf 'system\t%s\nvendor\t%s\n'      "${f#/system/vendor/}"      "${f#/system/vendor/}" ;;
-    /system/*)            printf 'system\t%s\n'                  "${f#/system/}" ;;
-    /system_ext/*)        printf 'system_ext\t%s\nsystem\t%s\n'  "${f#/system_ext/}" "${f#/system_ext/}" ;;
-    /product/*)           printf 'product\t%s\nsystem\t%s\n'     "${f#/product/}" "${f#/product/}" ;;
-    /vendor/*)            printf 'vendor\t%s\nsystem\t%s\n'      "${f#/vendor/}" "${f#/vendor/}" ;;
+    /system)              printf 'system\t.\n' ;;
+    /system/system_ext/*) printf 'system\tsystem_ext/%s\nsystem_ext\t%s\n' "${f#/system/system_ext/}" "${f#/system/system_ext/}" ;;
+    /system/product/*)    printf 'system\tproduct/%s\nproduct\t%s\n'       "${f#/system/product/}"     "${f#/system/product/}" ;;
+    /system/vendor/*)     printf 'system\tvendor/%s\nvendor\t%s\n'         "${f#/system/vendor/}"      "${f#/system/vendor/}" ;;
+    /system/*)            printf 'system\t%s\n'                            "${f#/system/}" ;;
+    /system_ext/*)        printf 'system_ext\t%s\nsystem\tsystem_ext/%s\n' "${f#/system_ext/}" "${f#/system_ext/}" ;;
+    /product/*)           printf 'product\t%s\nsystem\tproduct/%s\n'       "${f#/product/}"     "${f#/product/}" ;;
+    /vendor/*)            printf 'vendor\t%s\nsystem\tvendor/%s\n'         "${f#/vendor/}"      "${f#/vendor/}" ;;
+    /)                    printf 'system\t.\n' ;;
     *) return 1 ;;
   esac
 }
@@ -183,8 +200,12 @@ TARFLAGS=( --xattrs --xattrs-include='*' )
 OUT_PATH="$OUT$GRAB_TO"
 
 # -------------------------------------------------------- 5. glob match helpers
-# Include/exclude globs match the full path relative to the grabbed tree root;
-# a path is kept when the path itself or ANY ancestor matches.
+# Include/exclude globs match the full path relative to the grabbed tree root
+# (patterns may contain "/", so "priv-app/GmsCore*" works), and a path is kept
+# when the path itself or any ancestor matches. prune_tree() then keeps every
+# matched path *and its parent directories* — a directory that only exists to
+# hold matched paths must survive, otherwise the deepest pass removes the
+# ancestor and takes the whole matched subtree with it.
 shopt -s extglob nullglob
 match_list(){ # $1 = path, $2 = newline separated patterns; returns 0 on match
   local p="$1" list="$2" pat
@@ -209,14 +230,49 @@ keep_path(){ # $1 = path relative to tree root
   if [ -z "$GRAB_INCLUDE" ]; then return 0; fi
   ancestor_match "$p" "$GRAB_INCLUDE"
 }
+prune_tree(){ # TREE INCLUDE EXCLUDE
+  local tree="$1" inc="$2" exc="$3" p cur
+  [ -d "$tree" ] || return 0
+  [ -n "$inc$exc" ] || return 0
+  local -A keep=()
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if [ -n "$exc" ] && ancestor_match "$p" "$exc"; then continue; fi
+    if [ -z "$inc" ] || ancestor_match "$p" "$inc"; then
+      cur="$p"
+      while :; do
+        keep["$cur"]=1
+        case "$cur" in */*) cur="${cur%/*}" ;; *) break ;; esac
+      done
+    fi
+  done < <( cd "$tree" && find . -mindepth 1 | sed 's|^\./||' )
+  # second pass, deepest first, so emptied directories disappear cleanly
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    [ -n "${keep[$p]:-}" ] || rm -rf "$tree/$p"
+  done < <( cd "$tree" && find . -mindepth 1 | sed 's|^\./||' | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2- )
+}
 
 # ------------------------------------------------------------------ 6. extract
+# A single-file grab may be asked for a different *name* than the source file
+# (bedrock's /data diversion names every payload g<N>-<basename>), so extract
+# into a scratch dir and move the file onto the requested name.
+place_single(){ # SRCFILE DEST
+  local srcf="$1" dest="$2" tmpd
+  tmpd="$(dirname "$dest")/.gsi-file.$$"
+  mkdir -p "$tmpd" "$(dirname "$dest")"
+  ( cd "$(dirname "$srcf")" && tar "${TARFLAGS[@]}" -cf - -- "$(basename "$srcf")" ) \
+    | ( cd "$tmpd" && tar "${TARFLAGS[@]}" -xf - )
+  [ -e "$tmpd/$(basename "$srcf")" ] || { rm -rf "$tmpd"; die "could not extract $srcf"; }
+  mv -f "$tmpd/$(basename "$srcf")" "$dest"
+  rm -rf "$tmpd"
+}
+
+TMP_OUT_DIR=""
 case "$GRAB_MODE" in
   file)
     [ -f "$SRC/$SRC_REL" ] || [ -L "$SRC/$SRC_REL" ] || die "$GRAB_FROM is not a file"
-    mkdir -p "$(dirname "$OUT_PATH")"
-    ( cd "$(dirname "$SRC/$SRC_REL")" && tar "${TARFLAGS[@]}" -cf - -- "$(basename "$SRC_REL")" ) \
-      | ( cd "$(dirname "$OUT_PATH")" && tar "${TARFLAGS[@]}" -xf - )
+    place_single "$SRC/$SRC_REL" "$OUT_PATH"
     ;;
   tree)
     [ -d "$SRC/$SRC_REL" ] || die "$GRAB_FROM is not a directory"
@@ -225,12 +281,7 @@ case "$GRAB_MODE" in
     ( cd "$SRC" && tar "${TARFLAGS[@]}" -cf - -- "$SRC_REL" ) \
       | ( cd "$TMP_OUT_DIR" && tar "${TARFLAGS[@]}" -xf - )
     TREE="$TMP_OUT_DIR/$SRC_REL"
-    # prune by globs, deepest first, so directories can be removed cleanly
-    while IFS= read -r p; do
-      p="${p#./}"
-      [ -n "$p" ] || continue
-      keep_path "$p" || rm -rf "$TREE/$p"
-    done < <( cd "$TREE" && find . -mindepth 1 | sed 's|^\./||' | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2- )
+    prune_tree "$TREE" "$GRAB_INCLUDE" "$GRAB_EXCLUDE"
     mkdir -p "$(dirname "$OUT_PATH")"
     if [ -z "$(ls -A "$TREE" 2>/dev/null)" ]; then
       if [ "$ARG_OPTIONAL" = "true" ]; then
@@ -243,14 +294,13 @@ case "$GRAB_MODE" in
     ;;
   apk)
     # APKs arriving via the gsi source (rare): treated as a single file grab.
-    mkdir -p "$(dirname "$OUT_PATH")"
-    ( cd "$(dirname "$SRC/$SRC_REL")" && tar "${TARFLAGS[@]}" -cf - -- "$(basename "$SRC_REL")" ) \
-      | ( cd "$(dirname "$OUT_PATH")" && tar "${TARFLAGS[@]}" -xf - )
+    [ -f "$SRC/$SRC_REL" ] || [ -L "$SRC/$SRC_REL" ] || die "$GRAB_FROM is not a file"
+    place_single "$SRC/$SRC_REL" "$OUT_PATH"
     ;;
   *) die "unknown GRAB_MODE '$GRAB_MODE' (expected file|tree|apk)" ;;
 esac
 
-rm -rf "$TMP_OUT_DIR" 2>/dev/null || true
+rm -rf "${TMP_OUT_DIR:-}" 2>/dev/null || true
 TMP_OUT_DIR=""
 [ -e "$OUT_PATH" ] || die "grab produced no output at $OUT_PATH"
 exit 0

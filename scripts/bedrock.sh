@@ -174,6 +174,18 @@ $line"
 
 _toml_strip_comment(){ # keep quotes intact, stop at first # outside a string
   local s="$1" out="" i c inq=0
+  # Fast paths: a line with no '#' is returned as-is, and a line whose text
+  # before '#' holds no quote can simply be cut. Only lines with both a quote
+  # and a '#' need the character scan (this parser runs over every .pkg line).
+  case "$s" in
+    *'#'*)
+      case "${s%%#*}" in
+        *'"'*) ;;
+        *) _REPLY="${s%%#*}"; return 0 ;;
+      esac
+      ;;
+    *) _REPLY="$s"; return 0 ;;
+  esac
   for ((i=0; i<${#s}; i++)); do
     c="${s:i:1}"
     if [ "$inq" = 1 ]; then
@@ -223,6 +235,25 @@ _toml_render(){ # array path + index -> rendered context path "version[2]" or "v
 
 _toml_balanced(){ # count [] {} outside quotes
   local s="$1" i c inq=0 depth=0
+  # Fast path (no backslash escapes): string state can be derived from the
+  # parity of quote characters, and the brackets can be counted with parameter
+  # expansion instead of a per-character loop.
+  case "$s" in
+    *\\*) ;;
+    *)
+      local q="${s//[^\"]/}"
+      [ $(( ${#q} % 2 )) -eq 0 ] || return 1
+      # count each bracket kind by removing it and comparing lengths
+      local t="${s//\"/}" n x
+      n=${#t}; depth=0
+      x="${t//\[/}";   depth=$(( depth + n - ${#x} ))
+      x="${t//\]/}";   depth=$(( depth - (n - ${#x}) ))
+      x="${t//\{/}";   depth=$(( depth + n - ${#x} ))
+      x="${t//\}/}";   depth=$(( depth - (n - ${#x}) ))
+      [ "$depth" -eq 0 ]
+      return $?
+      ;;
+  esac
   for ((i=0; i<${#s}; i++)); do
     c="${s:i:1}"
     if [ "$inq" = 1 ]; then
@@ -239,21 +270,46 @@ _toml_balanced(){ # count [] {} outside quotes
   [ "$depth" -le 0 ] && [ "$inq" = 0 ]
 }
 
-_toml_json_value(){ # encode a raw TOML value as JSON (validates with jq)
+_toml_json_value(){ # encode a raw TOML value as JSON
+  # Pure-bash for everything a .pkg actually uses (strings, arrays of strings,
+  # booleans, integers, flat inline tables). A jq process per value made
+  # `repo sync` take minutes once the package set grew to a few hundred grabs;
+  # anything unusual still falls back to jq for validation.
   local v="$1"
   case "$v" in
     '"'*)
-      printf '%s' "$v" | jq -e . >/dev/null 2>&1 || return 1
-      _REPLY="$v"; return 0 ;;
+      # a plain quoted string: first and last byte are a double quote
+      if [ "${#v}" -ge 2 ] && [ "${v:0:1}" = '"' ] && [ "${v:${#v}-1:1}" = '"' ]; then
+        _REPLY="$v"; return 0
+      fi
+      return 1
+      ;;
     '['*)
+      local el='("[^"]*"|-?[0-9]+|true|false)'
+      if [[ "$v" =~ ^\[[[:space:]]*\]$ ]] \
+         || [[ "$v" =~ ^\[[[:space:]]*${el}([[:space:]]*,[[:space:]]*${el})*[[:space:]]*\]$ ]]; then
+        _REPLY="$v"; return 0
+      fi
       printf '%s' "$v" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
-      _REPLY="$v"; return 0 ;;
+      _REPLY="$v"; return 0
+      ;;
     '{'*)
-      # inline table: quote bare keys, turn = into :
-      local j
-      j="$(printf '%s' "$v" | sed -E 's/[[:space:]]*([A-Za-z_][A-Za-z0-9_-]*)[[:space:]]*=/ "\1": /g')"
-      printf '%s' "$j" | jq -e 'type == "object"' >/dev/null 2>&1 || return 1
-      _REPLY="$j"; return 0 ;;
+      local inner="${v#\{}" out="" pair k2 v2
+      inner="${inner%\}}"
+      [[ "$inner" != *'{'* && "$inner" != *'['* ]] || return 1
+      local -a pairs=()
+      IFS=',' read -r -a pairs <<< "$inner"
+      for pair in "${pairs[@]}"; do
+        pair="${pair#"${pair%%[![:space:]]*}"}"; pair="${pair%"${pair##*[![:space:]]}"}"
+        [ -n "$pair" ] || continue
+        [[ "$pair" == *=* ]] || return 1
+        k2="${pair%%=*}"; k2="${k2//[[:space:]]/}"
+        v2="${pair#*=}"; v2="${v2#"${v2%%[![:space:]]*}"}"; v2="${v2%"${v2##*[![:space:]]}"}"
+        _toml_json_value "$v2" || return 1
+        out+="${out:+,}\"$k2\":$_REPLY"
+      done
+      _REPLY="{$out}"; return 0
+      ;;
     true|false)
       _REPLY="$v"; return 0 ;;
     *)
@@ -452,6 +508,8 @@ _parse_pkg_file(){ # FILE NAMESTEM REPODIR REPO_NAME PRIORITY -> JSON package ob
   local -A PKGF=()
   local -A V_ID=() V_DEP=() V_COMPAT=() V_CONF=()
   local -A G_F=()
+  local -A V_GRABS=()      # version index -> ordered grab indices
+  local -A V_GRAB_SEEN=()
   local vi=-1 gj=-1 vi_list=""
   local t p k v idx gidx
   while IFS=$'\t' read -r t p k v; do
@@ -469,6 +527,10 @@ _parse_pkg_file(){ # FILE NAMESTEM REPODIR REPO_NAME PRIORITY -> JSON package ob
             idx="${p#version\[}"; idx="${idx%%]*}"
             gidx="${p##*.grab\[}"; gidx="${gidx%\]}"
             G_F["$idx,$gidx|$k"]="$v"
+            if [ -z "${V_GRAB_SEEN[$idx,$gidx]:-}" ]; then
+              V_GRAB_SEEN[$idx,$gidx]=1
+              V_GRABS[$idx]+="${V_GRABS[$idx]:+ }$gidx"
+            fi
             ;;
           version\[*\])
             idx="${p#version\[}"; idx="${idx%\]}"
@@ -497,33 +559,92 @@ _parse_pkg_file(){ # FILE NAMESTEM REPODIR REPO_NAME PRIORITY -> JSON package ob
     gdep="${V_DEP[$i]:-[]}"
     gcompat="${V_COMPAT[$i]:-null}"
     gconf="${V_CONF[$i]:-[]}"
-    # grabs for this version
-    local gk
-    for gk in $(printf '%s\n' "${!G_F[@]}" | sed 's/|.*//' | awk -F, -v v="$i" '$1==v' | sort -t, -k2 -n -u); do
+    # grabs for this version (one jq process for all of them: a per-grab jq
+    # made syncing this repo take minutes)
+    local gk gkidx raws="" raw
+    for gkidx in ${V_GRABS[$i]:-}; do
+      gk="$i,$gkidx"
       keys=""
       local field
-      for field in source from to type mode install_mode include exclude grabber args; do
+      for field in source partition from to type mode install_mode include exclude grabber args; do
         v="${G_F[$gk|$field]:-}"
         [ -n "$v" ] || continue
-        keys+="${keys:+,}$(printf '%s' "$field" | jq -Rs . | tr -d '\n'):$v"
+        # field names are [a-z_]+ by construction: quoting them with jq would be
+        # one extra process per field per grab, for nothing
+        keys+="${keys:+,}\"$field\":$v"
       done
       [ -n "$keys" ] || continue
-      g="$(jq -c --argjson o "{$keys}" '
-        {source: .source, to: .to}
-        + (if has("from") then {from: .from} else {} end)
-        + (if (has("type") or has("mode")) then {type: (.type // .mode // "file")} else {type: "file"} end)
-        + (if has("install_mode") then {install_mode: .install_mode} else {} end)
-        + (if has("include") then {include: .include} else {include: []} end)
-        + (if has("exclude") then {exclude: .exclude} else {exclude: []} end)
-        + (if has("grabber") then {grabber: .grabber} else {} end)
-        + (if has("args") then {args: .args} else {args: {}} end)
-      ' <<< "{$keys}")"
-      printf '%s' "$g" | jq -e '.source != null and .to != null' >/dev/null 2>&1 \
-        || { printf '%s: grab in version %s missing source or to\n' "$file" "$gid" >&2; return 1; }
-      garr+="${garr:+,}$g"
+      raw="{$keys}"
+      local gpart=""
+      case "$keys" in
+        *'"partition":'*)
+          gpart="${keys#*\"partition\":}"
+          gpart="${gpart%%,*}"
+          gpart="${gpart//\"/}"
+          gpart="${gpart// /}"
+          ;;
+      esac
+      case "$gpart" in
+        "") ;;
+        system|app|priv-app|product|product/app|product/priv-app|\
+        system_ext|system_ext/app|system_ext/priv-app|data) ;;
+        *) printf '%s: grab in version %s has unknown partition "%s" (expected: system, app, priv-app, product, product/app, product/priv-app, system_ext, system_ext/app, system_ext/priv-app, data)\n' \
+             "$file" "$gid" "$gpart" >&2; return 1 ;;
+      esac
+      case "$raw" in
+        *'"source":null'*) printf '%s: grab in version %s is missing source\n' "$file" "$gid" >&2; return 1 ;;
+      esac
+      case "$raw" in
+        *'"to":'*|*'"partition":'*) ;;
+        *) printf '%s: grab in version %s needs "to" (or "partition" to derive it)\n' "$file" "$gid" >&2; return 1 ;;
+      esac
+      raws+="${raws:+,}$raw"
     done
+    garr="[]"
+    if [ -n "$raws" ]; then
+      garr="$(printf '[%s]' "$raws" | jq -c --arg pkgname "$name" '
+        # partition = where a grab lands, expressed as a container path:
+        #   system / app (system app) / priv-app / product[,/app,/priv-app]
+        #   system_ext[,/app,/priv-app] / data (installed to /data by the flasher)
+        # "to" is relative to the container unless it starts with "/", and "from"
+        # defaults to the container as written under the running system.
+        def container($p):
+          if $p == null then null else
+          { "system":            "/system",
+            "app":               "/system/app",
+            "priv-app":          "/system/priv-app",
+            "product":           "/system/product",
+            "product/app":       "/system/product/app",
+            "product/priv-app":  "/system/product/priv-app",
+            "system_ext":        "/system/system_ext",
+            "system_ext/app":    "/system/system_ext/app",
+            "system_ext/priv-app": "/system/system_ext/priv-app",
+            "data":              "/data/app" }[$p] // null end;
+        map(. as $g
+        | ($g.partition // null) as $p
+        | (container($p)) as $c
+        | ($g.to // (if $p == null then null elif $p == "data" then $pkgname else "" end)) as $to0
+        | (if $to0 == null then null
+           elif ($to0 | startswith("/")) then $to0
+           elif $to0 == "" then $c
+           else ($c + "/" + $to0) end) as $to
+        | ($g.from // (if $p == null or $p == "data" then null else $c end)) as $from
+        | { source: $g.source }
+        + (if $to != null then {to: $to} else {} end)
+        + (if $from != null then {from: $from} else {} end)
+        + { type: ($g.type // $g.mode // (if $p == "data" then "apk" else "file" end)) }
+        + (if $p == "data" then { install_mode: ($g.install_mode // "oneshot") }
+           elif $g.install_mode != null then { install_mode: $g.install_mode }
+           else {} end)
+        + (if $p != null then { partition: $p } else {} end)
+        + { include: ($g.include // []), exclude: ($g.exclude // []) }
+        + (if $g.grabber != null then { grabber: $g.grabber } else {} end)
+        + { args: ($g.args // {}) })
+      ')" || { printf '%s: cannot parse grabs in version %s (duplicate key or bad value?)\n' "$file" "$gid" >&2; return 1; }
+      [ -n "$garr" ] || { printf '%s: cannot parse grabs in version %s\n' "$file" "$gid" >&2; return 1; }
+    fi
     if [ "$first" = 1 ]; then first=0; else versions_json+=","; fi
-    versions_json+="{\"id\":$gid,\"depends\":$gdep,\"compat\":$gcompat,\"conflicts\":$gconf,\"grabs\":[$garr]}"
+    versions_json+="{\"id\":$gid,\"depends\":$gdep,\"compat\":$gcompat,\"conflicts\":$gconf,\"grabs\":$garr}"
     first=0
   done
   versions_json+="]"
@@ -805,8 +926,9 @@ _plan_to_json(){
   if [ -z "${R_VER[google]:-}" ] && [ -z "${R_VER[microg]:-}" ]; then
     notes="$(jq -c '. + ["no GMS provider in the plan (google or microg): Play Services and the Play Store will not be present. That is a valid choice — add one explicitly if you want it."]' <<< "$notes")"
   fi
-  # unpinned sources note (count from resolved grabs via repo sources)
-  local unpinned=0 g srcname ssha srepo_name
+  # source health: unpinned hashes, sources with no URL at all (retired GSIs),
+  # and optional grabs (a plan that silently loses files when the source lacks them)
+  local unpinned=0 nourl=0 noptional=0 g srcname ssha surl srepo_name nopts=""
   for n in "${R_ORDER[@]}"; do
     srepo_name="$(jq -r .repo <<< "${R_META[$n]}")"
     while IFS= read -r g; do
@@ -814,18 +936,53 @@ _plan_to_json(){
       srcname="$(printf '%s' "$g" | jq -r '.source | if type == "string" then . else "" end')"
       if [ -n "$srcname" ]; then
         ssha="$(jq -r --arg s "$srcname" '.[$s].sha256 // ""' "$BEDROCK_REPOS_DIR/$srepo_name/sources.json" 2>/dev/null || printf '')"
+        surl="$(jq -r --arg s "$srcname" '.[$s].url // ""' "$BEDROCK_REPOS_DIR/$srepo_name/sources.json" 2>/dev/null || printf '')"
         [ -n "$ssha" ] || unpinned=$((unpinned + 1))
-      elif printf '%s' "$g" | jq -e '.source | type == "object" and ((.sha256 // "") == "")' >/dev/null 2>&1; then
-        unpinned=$((unpinned + 1))
+        [ -n "$surl" ] || nourl=$((nourl + 1))
+      else
+        printf '%s' "$g" | jq -e '.source | type == "object" and ((.sha256 // "") == "")' >/dev/null 2>&1 \
+          && unpinned=$((unpinned + 1))
+        printf '%s' "$g" | jq -e '.source | type == "object" and ((.url // "") == "")' >/dev/null 2>&1 \
+          && nourl=$((nourl + 1))
+      fi
+      if printf '%s' "$g" | jq -e '.args.optional == true' >/dev/null 2>&1; then
+        noptional=$((noptional + 1))
+        case " $nopts " in *" $n "*) ;; *) nopts+="${nopts:+ }$n" ;; esac
       fi
     done < <(jq -r --arg v "${R_VER[$n]}" '.versions[$v].grabs[]? | tojson' <<< "${R_META[$n]}")
   done
   if [ "$unpinned" -gt 0 ]; then
     notes="$(jq -c --arg n "$unpinned" '. + [$n + " source(s) in this plan are not hash-pinned. Build refuses them unless BEDROCK_ALLOW_UNPINNED=1. Pin them (docs/sources.md)."]' <<< "$notes")"
   fi
+  if [ "$nourl" -gt 0 ]; then
+    warnings="$(jq -c --arg n "$nourl" '. + [$n + " source(s) in this plan have no URL pinned (retired GSIs / unpinned mirrors): the build will stop when it reaches them. Pin a URL+sha256 in sources.toml, or drop those versions from the plan (docs/sources.md)."]' <<< "$warnings")"
+  fi
+  if [ "$noptional" -gt 0 ]; then
+    # name a few packages, not all of them: the note has to stay readable
+    local shown="${nopts}" nshown npkgs
+    npkgs="$(_count_words "$nopts")"
+    if [ "$npkgs" -gt 8 ]; then
+      shown="$(_first_words "$nopts" 8) and $((npkgs - 8)) more"
+    fi
+    notes="$(jq -c --arg n "$noptional" --arg p "$shown" '. + [$n + " grab(s) are optional (" + $p + "): if the source lacks them the build skips them, so the image can be missing files this plan claims to provide — build warns when a whole package ends up empty."]' <<< "$notes")"
+  fi
   jq -n --arg fw "${R_FW:-none}" --argjson packages "$out" --argjson notes "$notes" --argjson warnings "$warnings" \
     '{schema: 1, android_version: $fw, packages: $packages, notes: $notes, warnings: $warnings}' \
     > "$BEDROCK_TMP/plan.json"
+}
+
+_count_words(){ # TEXT -> number of words
+  local w=0 x
+  for x in $1; do w=$((w + 1)); done
+  printf '%s' "$w"
+}
+_first_words(){ # TEXT N -> first N words
+  local n="$2" w=0 out="" x
+  for x in $1; do
+    [ "$w" -lt "$n" ] || break
+    out+="${out:+ }$x"; w=$((w + 1))
+  done
+  printf '%s' "$out"
 }
 
 # ============================================================= world (plan)
@@ -837,10 +994,20 @@ _parse_spec(){ # "name@ver" -> NAME VER (globals _spec_name/_spec_ver)
 cmd_install(){
   [ $# -ge 1 ] || die "usage: bedrock install PKG[@VER]..."
   local specs=("$@") spec
+  # Packages named on the command line are being (re)installed, so the version
+  # stored for them in the plan is dropped before resolving: without that,
+  # `install android@15` on a plan holding android@18 is reported as a conflict
+  # instead of being the upgrade/downgrade the user asked for.
+  local -A replacing=()
+  for spec in "${specs[@]}"; do
+    _parse_spec "$spec"
+    replacing["$_spec_name"]=1
+  done
   # resolve world (all stored versions are exact pins of the plan) + the new specs
   local roots=() name ver
   while IFS= read -r name; do
     [ -n "$name" ] || continue
+    [ -n "${replacing[$name]:-}" ] && continue
     ver="$(jq -r --arg n "$name" '.packages[$n].version // ""' "$BEDROCK_WORLD")"
     roots+=("$name@$ver")
   done < <(world_names)
@@ -1118,8 +1285,26 @@ cmd_files(){
   else
     verobj="$(_pick_version "$meta" "" "${R_FW:-}")" || die "cannot pick a version for '$_spec_name'"
   fi
-  jq -r '.grabs[]? | [.to, (.type // "file"), (.install_mode // ""), (.args.package_id // "")] | @tsv' <<< "$verobj" \
-    | awk -F'\t' '{printf "%-52s %-6s %-15s %s\n", $1, $2, $3, $4}'
+  # "from"/include make the difference visible: since packages carry one grab
+  # per partition, the same container can appear several times with different
+  # filters, and a plain list of "to" paths looks like duplicates.
+  if [ "$(jq -r '.grabs | length' <<< "$verobj")" -eq 0 ]; then
+    say "$_spec_name has no grabs of its own (it is a metapackage: what it pulls in is its content — try: bedrock depends $_spec_name)"
+    return 0
+  fi
+  local widened=0
+  if [ "$(jq -r '.grabs | length' <<< "$verobj")" -gt 1 ]; then widened=1; fi
+  jq -r --argjson wide "$widened" '
+    .grabs[]?
+    | [ .to, (.type // "file"), (.install_mode // ""), (.args.package_id // ""),
+        (if $wide == 1 then
+           ((if .from != null then "from " + .from else "" end)
+            + (if (.include // []) | length > 0 then " include " + ((.include) | join(",")) else "" end)
+            + (if (.exclude // []) | length > 0 then " exclude " + ((.exclude) | join(",")) else "" end))
+         else "" end) ]
+    | @tsv' <<< "$verobj" \
+    | awk -F'\t' '{printf "%-52s %-6s %-15s %-22s %s\n", $1, $2, $3, $4, $5}' \
+    | sed 's/[[:space:]]*$//'
 }
 
 cmd_depends(){
@@ -1194,6 +1379,10 @@ cmd_plan(){
     [ -n "$note" ] || continue
     say "  note: $note"
   done < <(jq -r '.notes[]' "$BEDROCK_TMP/plan.json")
+  while IFS= read -r note; do
+    [ -n "$note" ] || continue
+    say "  WARNING: $note"
+  done < <(jq -r '.warnings[]' "$BEDROCK_TMP/plan.json")
   local na=0
   na="$(jq '[.packages[].grabs[]? | select(.install_mode == "oneshot" or .install_mode == "lazily_tracked")] | length' "$BEDROCK_TMP/plan.json")"
   if [ "$na" -gt 0 ]; then say "  data apps: $na APK(s) will be installed to /data by the flasher after flashing (oneshot/lazily_tracked)"; fi
@@ -1223,6 +1412,7 @@ _host_resolve(){ # ROOT FROM -> existing path or ""
   local root="$1" f="$2" cand
   local -a cands=()
   case "$f" in
+    /system)              cands+=("${root%/}/system" "${root%/}") ;;
     /system/system_ext/*) cands+=("${root%/}/system/system_ext/${f#/system/system_ext/}" "${root%/}/system_ext/${f#/system/system_ext/}") ;;
     /system/product/*)    cands+=("${root%/}/system/product/${f#/system/product/}"     "${root%/}/product/${f#/system/product/}") ;;
     /system/vendor/*)     cands+=("${root%/}/system/vendor/${f#/system/vendor/}"       "${root%/}/vendor/${f#/system/vendor/}") ;;
@@ -1230,6 +1420,7 @@ _host_resolve(){ # ROOT FROM -> existing path or ""
     /system_ext/*)        cands+=("${root%/}/system_ext/${f#/system_ext/}" "${root%/}/system/system_ext/${f#/system_ext/}") ;;
     /product/*)           cands+=("${root%/}/product/${f#/product/}" "${root%/}/system/product/${f#/product/}") ;;
     /vendor/*)            cands+=("${root%/}/vendor/${f#/vendor/}" "${root%/}/system/vendor/${f#/vendor/}") ;;
+    /)                    cands+=("${root%/}") ;;
     *) return 0 ;;
   esac
   for cand in "${cands[@]}"; do
@@ -1245,7 +1436,7 @@ _copy_from_host(){ # SRCPATH OUTPATH MODE INCLUDE EXCLUDE
   if [ "$mode" = "tree" ] && [ -d "$src" ]; then
     ( cd "$(dirname "$src")" && tar --xattrs --xattrs-include='*' -cf - -- "$(basename "$src")" ) \
       | ( cd "$(dirname "$outp")" && tar --xattrs --xattrs-include='*' -xf - )
-    _prune_tree "$outp/$(basename "$src")" "$inc" "$exc"
+    _prune_tree "$outp" "$inc" "$exc"
   else
     ( cd "$(dirname "$src")" && tar --xattrs --xattrs-include='*' -cf - -- "$(basename "$src")" ) \
       | ( cd "$(dirname "$outp")" && tar --xattrs --xattrs-include='*' -xf - )
@@ -1269,14 +1460,29 @@ _ancestor_match(){ # PATH PATTERNS -> 0 when path or any ancestor matches
     case "$cur" in */*) cur="${cur%/*}" ;; *) return 1 ;; esac
   done
 }
-_prune_tree(){ # TREE INCLUDE EXCLUDE  (deepest first)
-  local tree="$1" inc="$2" exc="$3" p
+_prune_tree(){ # TREE INCLUDE EXCLUDE
+  # Keep every path that matches an include glob (or sits below one) and every
+  # directory on the way down to it. A parent-only directory that does not
+  # match on its own must survive, otherwise removing it later takes the
+  # matched subtree with it — "priv-app/GmsCore*" needs "priv-app" retained.
+  local tree="$1" inc="$2" exc="$3" p cur
   [ -d "$tree" ] || return 0
+  [ -n "$inc$exc" ] || return 0
+  local -A keep=()
   while IFS= read -r p; do
-    p="${p#./}"
     [ -n "$p" ] || continue
-    if [ -n "$exc" ] && _ancestor_match "$p" "$exc"; then rm -rf "$tree/$p"; continue; fi
-    if [ -n "$inc" ] && ! _ancestor_match "$p" "$inc"; then rm -rf "$tree/$p"; fi
+    if [ -n "$exc" ] && _ancestor_match "$p" "$exc"; then continue; fi
+    if [ -z "$inc" ] || _ancestor_match "$p" "$inc"; then
+      cur="$p"
+      while :; do
+        keep["$cur"]=1
+        case "$cur" in */*) cur="${cur%/*}" ;; *) break ;; esac
+      done
+    fi
+  done < <( cd "$tree" && find . -mindepth 1 | sed 's|^\./||' )
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    [ -n "${keep[$p]:-}" ] || rm -rf "$tree/$p"
   done < <( cd "$tree" && find . -mindepth 1 | sed 's|^\./||' \
             | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2- )
 }
@@ -1315,12 +1521,13 @@ _source_sha_check(){ # SHA KIND -> dies unless allowed
 }
 
 cmd_build(){
-  local outfile="" keep_cache=0 fmt="auto" mode
+  local outfile="" keep_cache=0 fmt="auto" sparse=0 mode
   while [ $# -gt 0 ]; do
     case "$1" in
       -o) outfile="${2:?}"; shift 2 ;;
       --cache) keep_cache=1; shift ;;
       --format) fmt="${2:?}"; shift 2 ;;
+      --sparse) sparse=1; shift ;;
       --allow-unpinned) _ALLOW_UNPINNED=1; shift ;;
       *) die "unknown build option: $1" ;;
     esac
@@ -1365,6 +1572,7 @@ cmd_build(){
     pkgrepo="$(jq -r ".packages[$i].repo" "$BEDROCK_TMP/plan.json")"
     local ngrab=0
     ngrab="$(jq -r ".packages[$i].grabs | length" "$BEDROCK_TMP/plan.json")"
+    local pkg_produced=0
     local j=0
     while [ "$j" -lt "$ngrab" ]; do
       n="$BEDROCK_TMP/grab.json"
@@ -1441,8 +1649,12 @@ cmd_build(){
       fi
 
       # output must exist unless optional and nothing matched
-      if ! [ -e "$OUTDIR$EFTO" ] && [ "$diverted" = 0 ]; then
-        [ "$gopt" = "true" ] || die "grab produced no output: $gfrom -> $gto"
+      # (the same path check covers diverted grabs: they are written under
+      # $DIV first and moved to data-apps/ afterwards)
+      if [ -e "$OUTDIR$EFTO" ]; then
+        pkg_produced=1
+      elif [ "$gopt" != "true" ]; then
+        die "grab produced no output: $gfrom -> $gto"
       fi
 
       if [ "$diverted" = 1 ]; then
@@ -1462,6 +1674,12 @@ cmd_build(){
       fi
       j=$((j + 1))
     done
+    # A package whose grabs are all optional (the per-partition union packages)
+    # can legitimately match nothing — but a whole package contributing nothing
+    # to the image is a bug worth surfacing, not a silent no-op.
+    if [ "$ngrab" -gt 0 ] && [ "$pkg_produced" = 0 ]; then
+      warn "package $pkgname@$pkgver contributed no files (no grab matched anything in its sources)"
+    fi
     i=$((i + 1))
   done
 
@@ -1481,7 +1699,7 @@ cmd_build(){
   local img="$S/system.img" ctx
   ctx="$TREE/system/etc/selinux/plat_file_contexts"
   [ -f "$ctx" ] || ctx=""
-  _build_image "$TREE/system" "$img" "$fmt" "$fsconfig" "$ctx"
+  _build_image "$TREE/system" "$img" "$fmt" "$fsconfig" "$ctx" "$sparse"
   [ -s "$img" ] || die "image builder produced nothing"
 
   # ---- metadata + artifacts
@@ -1534,6 +1752,31 @@ cmd_build(){
 }
 
 # ------------------------------------------------- labeling + fs_config dump
+_le_hex(){ # "aabbccdd" (little-endian bytes) -> "ddccbbaa"
+  local h="$1"; printf '%s%s%s%s' "${h:6:2}" "${h:4:2}" "${h:2:2}" "${h:0:2}"
+}
+_capability_value(){ # FILE -> "0x..." (fs_config capability mask) or ""
+  # security.capability is a struct vfs_cap_data (little-endian):
+  #   magic_etc(u32) permitted[0](u32) inheritable[0](u32) permitted[1](u32) inheritable[1](u32)
+  # fs_config's "capabilities=" value is the 64-bit permitted set, so it has to
+  # be reassembled — handing make_ext4fs the raw xattr blob (or the wrong key
+  # name) silently drops every capability.
+  local f="$1" v magic rev p0 p1 lo hi
+  command -v getfattr >/dev/null 2>&1 || return 0
+  v="$( (getfattr -n security.capability --only-values "$f" 2>/dev/null || true) | od -An -v -tx1 | tr -d ' \n')"
+  [ -n "$v" ] && [ "${#v}" -ge 16 ] || return 0
+  magic="${v:0:8}"; rev="${magic:6:2}"
+  case "$rev" in 01|02|03) ;; *) return 0 ;; esac
+  p0="${v:8:8}"; p1="${v:24:8}"
+  lo="$(_le_hex "$p0")"; hi="$(_le_hex "$p1")"
+  if [ "$rev" = "01" ]; then
+    printf '0x%s' "$lo"
+  elif [ "$hi" = "00000000" ]; then
+    printf '0x%s' "$lo"
+  else
+    printf '0x%s%s' "$hi" "$lo"
+  fi
+}
 _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
   local tree="$1" fsc="$2" f rel label uid gid mode caps imgpath
   : > "$fsc"
@@ -1547,6 +1790,9 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     rel="${f#"$tree"/}"
+    # fs_config paths are relative to the *image* root, and the image root is
+    # the content of tree/system — so "tree/system/bin/init" is "bin/init".
+    rel="${rel#system/}"
     # Target ownership is root:root — GSI system content is root-owned, and a
     # non-root staging tree cannot carry real uids; make_ext4fs -C applies this
     # file at mkfs time, so record the intended values, not the staging user's.
@@ -1554,17 +1800,17 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
     mode="$(stat -c '%a' "$f")"
     caps=""
     if [ "$have_getfattr" = 1 ]; then
-      caps="$(getfattr -n security.capability --only-values -e hex "$f" 2>/dev/null | tr -d ' \n')"
+      caps="$(_capability_value "$f")"
     fi
     printf '%s %s %s %s%s\n' "$rel" "$uid" "$gid" "$mode" \
-      "${caps:+ caps=$caps}" >> "$fsc"
+      "${caps:+ capabilities=$caps}" >> "$fsc"
     # SELinux labeling for files that arrived without a label (APK grabs, etc.)
-    if [ "$have_getfattr" = 1 ] && [ -z "$(getfattr -n security.selinux --only-values "$f" 2>/dev/null | tr -d '\n')" ]; then
+    if [ "$have_getfattr" = 1 ] && [ -z "$( (getfattr -n security.selinux --only-values "$f" 2>/dev/null || true) | tr -d '\n')" ]; then
       if [ "$have_setfattr" = 0 ]; then
         unlabeled=$((unlabeled + 1)); continue
       fi
       # image-root path with /system prefix, matching GSI file_contexts entries
-      imgpath="/system/${rel#system/}"
+      imgpath="/system/$rel"
       label=""
       if [ "$have_matchpathcon" = 1 ] && [ -n "$ctxfile" ]; then
         label="$(matchpathcon -n -f "$ctxfile" "$imgpath" 2>/dev/null | awk '{print $2}')"
@@ -1573,7 +1819,10 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
       setfattr -n security.selinux -v "$label" "$f" 2>/dev/null || unlabeled=$((unlabeled + 1))
     fi
   done < <(find "$tree" -mindepth 1)
-  [ "$unlabeled" -le 0 ] || warn "$unlabeled file(s) could not be labeled (install libselinux1-utils matchpathcon + attr); verify will flag them"
+  if [ "$unlabeled" -gt 0 ]; then
+    warn "$unlabeled file(s) could not be labeled (install libselinux1-utils matchpathcon + attr; labeling security.selinux needs root)"
+    warn "unlabeled files make 'bedrock verify' fail and an enforcing device fail to boot"
+  fi
 }
 
 _seed_image_state(){ # TREE — writes /system/etc/bedrock/{world,repos.toml,grabbers}
@@ -1603,8 +1852,19 @@ _builtin_grabbers_dir(){
 }
 
 # ----------------------------------------------------------- image assembly
-_build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS
-  local src="$1" out="$2" fmt="$3" fsc="$4" ctx="$5"
+_apply_fs_config_to_tree(){ # FSC ROOT — runs *inside* fakeroot for the mke2fs path
+  local fsc="$1" root="$2" path uid gid mode rest
+  [ -f "$fsc" ] || return 0
+  while read -r path uid gid mode rest; do
+    [ -n "$path" ] || continue
+    case "$path" in \#*) continue ;; esac
+    [ -e "$root/$path" ] || [ -L "$root/$path" ] || continue
+    chown -h "$uid:$gid" "$root/$path" 2>/dev/null || true
+    chmod "$mode" "$root/$path" 2>/dev/null || true
+  done < "$fsc"
+}
+_build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE]
+  local src="$1" out="$2" fmt="$3" fsc="$4" ctx="$5" sparse="${6:-0}"
   _BUILT_FORMAT=""
   case "$fmt" in
     auto) fmt="ext4" ;;
@@ -1614,7 +1874,10 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS
   if [ "$fmt" = "ext4" ]; then
     if command -v make_ext4fs >/dev/null 2>&1; then
       say "building ext4 image with make_ext4fs"
-      local -a args=( -s -T 0 -L system -a system )
+      # -s makes an Android *sparse* image: fastboot accepts it, but nothing
+      # that mount()s the file (verify, diff) can read it. Raw is the default.
+      local -a args=( -T 0 -L system -a system )
+      [ "$sparse" = 1 ] && args=( -s "${args[@]}" )
       if [ -n "$fsc" ] && [ -f "$fsc" ]; then args+=( -C "$fsc" ); fi
       if [ -n "$ctx" ]; then args+=( -S "$ctx" ); fi
       make_ext4fs "${args[@]}" "$out" "$src" || die "make_ext4fs failed"
@@ -1627,9 +1890,21 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS
         # size: content estimate x1.5 + 64 MiB headroom, in 4K blocks
         local size_kb=$(( ($(du -sk "$src" | cut -f1) * 3 / 2) + 65536 ))
         local size_blocks=$(( size_kb / 4 ))
-        fakeroot -- sh -c "mke2fs -q -F -t ext4 -b 4096 -d '$src' '${out}.tmp' $size_blocks" \
+        local helper="$BEDROCK_TMP/apply-fs-config.$$.sh"
+        {
+          printf '%s\n' '#!/usr/bin/env bash'
+          declare -f _apply_fs_config_to_tree
+          printf 'set -e\n_apply_fs_config_to_tree "$1" "$2"\n'
+        } > "$helper"
+        if [ -n "$fsc" ] && [ -f "$fsc" ]; then
+          fakeroot -- bash "$helper" "$fsc" "$src" \
+            || warn "could not apply fs_config ownership/modes to the staging tree"
+        fi
+        rm -f "$helper"
+        fakeroot -- bash -c "mke2fs -q -F -t ext4 -b 4096 -d '$src' '${out}.tmp' $size_blocks" \
           || die "mke2fs failed"
         mv -f "${out}.tmp" "$out"
+        [ "$sparse" = 1 ] && say "note: --sparse is only honoured by make_ext4fs; mke2fs writes a raw image"
         _BUILT_FORMAT="ext4"
         return 0
       fi
@@ -1642,6 +1917,12 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS
     say "building erofs image with mkfs.erofs"
     local -a eargs=( --quiet )
     if [ -n "$ctx" ]; then eargs+=( --file-contexts="$ctx" ); fi
+    # mkfs.erofs >= 1.3 understands --fs-config-file (ownership/mode/caps);
+    # older builds only do --file-contexts, so probe before passing it.
+    if [ -n "$fsc" ] && [ -f "$fsc" ] \
+       && { mkfs.erofs --help 2>&1 | grep -q -- '--fs-config-file' || mkfs.erofs -h 2>&1 | grep -q -- '--fs-config-file'; }; then
+      eargs+=( --fs-config-file="$fsc" )
+    fi
     mkfs.erofs "${eargs[@]}" "$out" "$src" || die "mkfs.erofs failed"
     _BUILT_FORMAT="erofs"
     return 0
@@ -1650,13 +1931,54 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS
 }
 
 # =================================================================== verify
-_verify_mount(){ # IMG MNTDIR
-  local img="$1" mnt="$2"
-  command -v fuse2fs >/dev/null 2>&1 || return 1
+_MOUNT_TMP=""          # temp raw copy when the image was sparse
+_MOUNT_RO="ext4"       # erofs | ext4, so cleanup knows what it mounted
+_unmount_image(){ # MNTDIR
+  local mnt="$1"
+  (fusermount3 -u "$mnt" 2>/dev/null || fusermount -u "$mnt" 2>/dev/null || umount "$mnt" 2>/dev/null) || true
+}
+_mount_image(){ # IMG MNTDIR -> 0 when mounted (read-only)
+  # Accepts raw ext4, Android sparse ext4 (simg2img first) and erofs
+  # (erofsfuse) — a build can legitimately produce any of the three, and a
+  # verifier that only understands raw ext4 silently rejects the others.
+  local img="$1" mnt="$2" magic emagic
+  _MOUNT_TMP=""
   mkdir -p "$mnt"
-  fuse2fs -o ro "$img" "$mnt" >/dev/null 2>&1 || return 1
-  [ -n "$(ls -A "$mnt" 2>/dev/null)" ] || return 1
+  magic="$(head -c4 "$img" | od -An -tx1 | tr -d ' \n')"
+  if [ "$magic" = "3aff26ed" ]; then
+    command -v simg2img >/dev/null 2>&1 || return 2
+    _MOUNT_TMP="$(mktemp /tmp/bedrock-raw.XXXXXX)"
+    simg2img "$img" "$_MOUNT_TMP" || { rm -f "$_MOUNT_TMP"; _MOUNT_TMP=""; return 1; }
+    img="$_MOUNT_TMP"
+  fi
+  emagic="$(dd if="$img" bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+  if [ "$emagic" = "e2e1f5e0" ]; then
+    _MOUNT_RO="erofs"
+    command -v erofsfuse >/dev/null 2>&1 || return 2
+    erofsfuse "$img" "$mnt" >/dev/null 2>&1 || return 1
+  else
+    _MOUNT_RO="ext4"
+    command -v fuse2fs >/dev/null 2>&1 || return 2
+    fuse2fs -o ro "$img" "$mnt" >/dev/null 2>&1 || return 1
+  fi
+  if [ -z "$(ls -A "$mnt" 2>/dev/null)" ]; then
+    _unmount_image "$mnt"
+    return 1
+  fi
   return 0
+}
+_mount_failed_msg(){ # RC IMG
+  local rc="$1" img="$2"
+  case "$rc" in
+    2) if [ "$_MOUNT_RO" = "erofs" ]; then
+         printf 'need erofsfuse (erofs-utils) to inspect %s' "$img"
+       elif [ "$_MOUNT_TMP" != "" ]; then
+         printf 'need simg2img (android-sdk-libsparse-utils) or fuse2fs to inspect %s' "$img"
+       else
+         printf 'need fuse2fs (e2fsprogs-fuse) to inspect %s' "$img"
+       fi ;;
+    *) printf 'could not mount %s (corrupt image, or missing fuse2fs/erofsfuse)' "$img" ;;
+  esac
 }
 
 cmd_verify(){
@@ -1664,13 +1986,14 @@ cmd_verify(){
   [ -f "$img" ] || die "image not found: $img"
   local mnt
   mnt="$(mktemp -d /tmp/bedrock-verify.XXXXXX)"
-  local fail=0 report_json=""
-  if ! _verify_mount "$img" "$mnt"; then
+  local fail=0
+  local rc=0
+  _mount_image "$img" "$mnt" || rc=$?
+  if [ "$rc" != 0 ]; then
     rm -rf "$mnt"
-    die "cannot verify '$img': fuse2fs could not mount it (install e2fsprogs-fuse; erofs images need erofsfuse)" "$EX_VERIFY"
+    die "cannot verify '$img': $(_mount_failed_msg "$rc" "$img")" "$EX_VERIFY"
   fi
-  # unmount at the end
-  trap '(fusermount3 -u "$mnt" 2>/dev/null || fusermount -u "$mnt" 2>/dev/null || umount "$mnt" 2>/dev/null) || true; rm -rf "$mnt" 2>/dev/null || true' EXIT
+  trap '_unmount_image "$mnt"; rm -rf "$mnt" 2>/dev/null; [ -z "${_MOUNT_TMP:-}" ] || rm -f "$_MOUNT_TMP"' EXIT
 
   # image root: content may sit at / (system-as-root) or under /system (legacy)
   local ROOTD="$mnt"
@@ -1680,7 +2003,7 @@ cmd_verify(){
   if command -v getfattr >/dev/null 2>&1; then
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      if [ -z "$(getfattr -n security.selinux --only-values "$f" 2>/dev/null | tr -d '\n')" ]; then
+      if [ -z "$( (getfattr -n security.selinux --only-values "$f" 2>/dev/null || true) | tr -d '\n')" ]; then
         missing=$((missing + 1))
         if [ "$missing" -le 10 ]; then warn "no SELinux label: ${f#"$mnt"}"; fi
       fi
@@ -1690,7 +2013,7 @@ cmd_verify(){
     warn "getfattr missing: SELinux label check skipped"
   fi
 
-  # layout
+  # layout: the files the boot chain needs before anything else can run
   local d
   for d in bin etc framework; do
     if [ ! -e "$ROOTD/$d" ] && [ ! -L "$ROOTD/$d" ]; then
@@ -1699,6 +2022,21 @@ cmd_verify(){
   done
   [ -e "$ROOTD/bin/init" ] || { fail=1; warn "layout: /bin/init missing"; }
   [ -d "$ROOTD/etc/selinux" ] || { warn "layout: /etc/selinux missing (unusual)"; }
+  # build.prop and init.rc are not optional: without build.prop init has no
+  # ro.* properties (zygote never starts), without init.rc every service is gone.
+  if [ ! -s "$ROOTD/build.prop" ] && [ ! -s "$ROOTD/system/build.prop" ] && [ ! -s "$ROOTD/etc/build.prop" ]; then
+    fail=1; warn "bootability: build.prop missing from the image root (no system properties at boot)"
+  fi
+  if [ ! -s "$ROOTD/init.rc" ] && [ ! -s "$ROOTD/etc/init/hw/init.rc" ] && [ ! -s "$ROOTD/system/etc/init/hw/init.rc" ]; then
+    fail=1; warn "bootability: init.rc missing (init has no service definitions)"
+  fi
+  if [ ! -d "$ROOTD/apex" ] && [ ! -d "$ROOTD/system/apex" ]; then
+    warn "layout: no /apex directory (expected on Android 10+)"
+  fi
+  # the UI is what makes an image usable, not just bootable
+  if ! find "$ROOTD" -maxdepth 4 -type d \( -name 'SystemUI' -o -name 'SystemUI*' \) 2>/dev/null | grep -q .; then
+    warn "usable: no SystemUI in the image (install aosp-ui@N for a status bar, launcher and settings)"
+  fi
 
   # fs_config spot checks (from build metadata when present)
   local meta="${img}.bedrock-meta.json"
@@ -1708,7 +2046,9 @@ cmd_verify(){
     if [ "$want" != "0:0:755" ] && [ -n "$want" ]; then fail=1; warn "fs_config: /bin/init is $want, expected 0:0:755"; fi
   fi
 
+  _unmount_image "$mnt"
   rm -rf "$mnt" 2>/dev/null || true
+  [ -z "${_MOUNT_TMP:-}" ] || rm -f "$_MOUNT_TMP"
   trap - EXIT
   if [ "$fail" = 0 ]; then
     say "verify OK: $img"
@@ -1725,17 +2065,21 @@ cmd_diff(){
   local ma mb
   ma="$(mktemp -d /tmp/bedrock-diff-a.XXXXXX)"
   mb="$(mktemp -d /tmp/bedrock-diff-b.XXXXXX)"
-  if ! _verify_mount "$a" "$ma" || ! _verify_mount "$b" "$mb"; then
-    rm -rf "$ma" "$mb"
-    die "diff requires fuse2fs and mountable ext4 images"
+  local rca=0 rcb=0 tmpa="" tmpb=""
+  _mount_image "$a" "$ma" || rca=$?; tmpa="$_MOUNT_TMP"
+  _mount_image "$b" "$mb" || rcb=$?; tmpb="$_MOUNT_TMP"
+  if [ "$rca" != 0 ] || [ "$rcb" != 0 ]; then
+    [ "$rca" = 0 ] && _unmount_image "$ma"
+    [ "$rcb" = 0 ] && _unmount_image "$mb"
+    rm -rf "$ma" "$mb" "$tmpa" "$tmpb"
+    die "diff: $(_mount_failed_msg "$(( rca != 0 ? rca : rcb ))" "$a")"
   fi
   local listA listB
   listA="$(mktemp)"; listB="$(mktemp)"
   ( cd "$ma" && find . -mindepth 1 -type f -exec sha256sum {} \; ) | sed "s|\./|$a |" | sort > "$listA"
   ( cd "$mb" && find . -mindepth 1 -type f -exec sha256sum {} \; ) | sed "s|\./|$b |" | sort > "$listB"
-  (fusermount3 -u "$ma" 2>/dev/null || umount "$ma" 2>/dev/null) || true
-  (fusermount3 -u "$mb" 2>/dev/null || umount "$mb" 2>/dev/null) || true
-  rm -rf "$ma" "$mb"
+  _unmount_image "$ma"; _unmount_image "$mb"
+  rm -rf "$ma" "$mb"; rm -f "$tmpa" "$tmpb"
   say "added in B:"
   awk '{print $1, $2}' "$listB" | sort > "$listB.k"
   awk '{print $1, $2}' "$listA" | sort > "$listA.k"
@@ -1819,14 +2163,18 @@ cmd_self_update(){
   local tmp; tmp="$(mktemp -d)"
   local base="$BEDROCK_REPO_RAW"
   say "fetching bedrock $base (current: $BEDROCK_VERSION)"
-  curl -fsSL -o "$tmp/bedrock.sh" "$base/scripts/bedrock.sh" || die "cannot download bedrock.sh"
-  curl -fsSL -o "$tmp/bedrock.sh.sha256" "$base/scripts/bedrock.sh.sha256" || die "cannot download checksum"
-  curl -fsSL -o "$tmp/bedrock-flash.sh" "$base/scripts/bedrock-flash.sh" || die "cannot download bedrock-flash.sh"
-  curl -fsSL -o "$tmp/bedrock-flash.sh.sha256" "$base/scripts/bedrock-flash.sh.sha256" || die "cannot download checksum"
-  ( cd "$tmp" && sha256sum -c bedrock.sh.sha256 --quiet && sha256sum -c bedrock-flash.sh.sha256 --quiet ) \
+  # keep the repo layout in $tmp: the .sha256 files record repo-relative paths
+  # ("scripts/bedrock.sh"), so the check has to run from a matching tree.
+  mkdir -p "$tmp/scripts"
+  curl -fsSL -o "$tmp/scripts/bedrock.sh" "$base/scripts/bedrock.sh" || die "cannot download bedrock.sh"
+  curl -fsSL -o "$tmp/scripts/bedrock.sh.sha256" "$base/scripts/bedrock.sh.sha256" || die "cannot download checksum"
+  curl -fsSL -o "$tmp/scripts/bedrock-flash.sh" "$base/scripts/bedrock-flash.sh" || die "cannot download bedrock-flash.sh"
+  curl -fsSL -o "$tmp/scripts/bedrock-flash.sh.sha256" "$base/scripts/bedrock-flash.sh.sha256" || die "cannot download checksum"
+  ( cd "$tmp" && sha256sum -c scripts/bedrock.sh.sha256 --quiet \
+               && sha256sum -c scripts/bedrock-flash.sh.sha256 --quiet ) \
     || die "downloaded files failed checksum verification — refusing to update"
   local newver
-  newver="$(sed -n 's/^BEDROCK_VERSION="\(.*\)"/\1/p' "$tmp/bedrock.sh" | head -n1)"
+  newver="$(sed -n 's/^BEDROCK_VERSION="\(.*\)"/\1/p' "$tmp/scripts/bedrock.sh" | head -n1)"
   [ -n "$newver" ] || die "downloaded script has no version"
   if [ "$newver" = "$BEDROCK_VERSION" ]; then
     say "already at $BEDROCK_VERSION — nothing to do"
@@ -1835,16 +2183,16 @@ cmd_self_update(){
   if [ "$_on_device" = 1 ] && [ -d /data ]; then
     mkdir -p /data/bedrock/current
     [ -f /data/bedrock/current/bedrock ] && cp -f /data/bedrock/current/bedrock /data/bedrock/current/bedrock.prev
-    cp -f "$tmp/bedrock.sh" /data/bedrock/current/bedrock
-    cp -f "$tmp/bedrock-flash.sh" /data/bedrock/current/bedrock-flash
+    cp -f "$tmp/scripts/bedrock.sh" /data/bedrock/current/bedrock
+    cp -f "$tmp/scripts/bedrock-flash.sh" /data/bedrock/current/bedrock-flash
     chmod 0755 /data/bedrock/current/bedrock /data/bedrock/current/bedrock-flash
     say "payload updated to $newver in /data/bedrock/current — takes effect immediately (split layout)"
   else
     local bin="$HOME/.local/bin"
     mkdir -p "$bin"
     [ -f "$bin/bedrock" ] && cp -f "$bin/bedrock" "$bin/bedrock.prev"
-    cp -f "$tmp/bedrock.sh" "$bin/bedrock"
-    cp -f "$tmp/bedrock-flash.sh" "$bin/bedrock-flash"
+    cp -f "$tmp/scripts/bedrock.sh" "$bin/bedrock"
+    cp -f "$tmp/scripts/bedrock-flash.sh" "$bin/bedrock-flash"
     chmod 0755 "$bin/bedrock" "$bin/bedrock-flash"
     say "updated to $newver in $bin — takes effect on the next run"
   fi
@@ -2022,8 +2370,8 @@ bedrock — compose Android system images from packages. See README.md.
   downgrade PKG@VER       move to an older version
   pin PKG[@VER] / unpin PKG
   plan [--json]           dry-run: what build would do (warnings live here)
-  build [-o FILE] [--cache] [--format ext4|erofs|auto] [--allow-unpinned]
-                          compose system.img from the plan
+  build [-o FILE] [--cache] [--format ext4|erofs|auto] [--sparse] [--allow-unpinned]
+                          compose system.img from the plan (raw image by default)
   verify FILE             bootability checks (SELinux labels, fs_config, layout)
   diff A.img B.img        file-level image diff
   flash FILE [--dry-run] [--slot a|b|other] [--recovery] [--force]
@@ -2052,8 +2400,20 @@ _bedrock_self_install(){
   curl -fsSL -o "$bin/bedrock-flash" "$base/scripts/bedrock-flash.sh" || die "cannot download bedrock-flash.sh"
   curl -fsSL -o "$bin/bedrock-flash.sh.sha256" "$base/scripts/bedrock-flash.sh.sha256" || true
   chmod 0755 "$bin/bedrock" "$bin/bedrock-flash"
-  ( cd "$bin" && [ -f bedrock.sh.sha256 ] && sha256sum -c bedrock.sh.sha256 --quiet ) \
-    || warn "checksum file unavailable or mismatched — verify the script yourself"
+  if [ -f "$bin/bedrock.sh.sha256" ]; then
+    # check from a tree that mirrors the repo layout, as the .sha256 files
+    # record repo-relative paths
+    local t; t="$(mktemp -d)"
+    mkdir -p "$t/scripts"
+    cp -f "$bin/bedrock" "$t/scripts/bedrock.sh"
+    cp -f "$bin/bedrock-flash" "$t/scripts/bedrock-flash.sh"
+    cp -f "$bin"/*.sha256 "$t/scripts/" 2>/dev/null || true
+    ( cd "$t" && sha256sum -c scripts/bedrock.sh.sha256 --quiet ) \
+      || warn "checksum mismatch — verify the script yourself"
+    rm -rf "$t"
+  else
+    warn "checksum file unavailable — verify the script yourself"
+  fi
   say "installed. If $bin is on your PATH, run: bedrock --help"
   case ":$PATH:" in *":$bin:"*) ;; *) warn "$bin is not on your PATH; add it to use bedrock directly" ;; esac
   exit 0

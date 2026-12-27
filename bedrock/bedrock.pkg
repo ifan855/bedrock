@@ -11,6 +11,11 @@ license     = "GPL-3.0-or-later"
 id      = "0.1.0"
 depends = []
 
+# Deliberately unpinned: this grab is bedrock fetching *itself*, so any sha256
+# written here would have to be updated by the commit that changes it — a hash
+# that can never be computed before the file it pins exists. The consequence is
+# explicit rather than hidden: `bedrock plan` lists this package under unpinned
+# sources, and `bedrock build` refuses it unless --allow-unpinned is given.
 [[version.grab]]
 source       = { kind = "github", url = "https://github.com/ifan855/bedrock" }
 from         = "scripts/bedrock.sh"

@@ -113,5 +113,21 @@ else
   echo "  FAIL: include-filter grab failed"; sed 's/^/    /' "$GLOG"; FAIL=1
 fi
 
+echo "-- file grab under a different name"
+# /data diversion names payloads g<N>-<basename>, so a single-file grab must
+# honour GRAB_TO's name instead of dumping the source basename next to it.
+rm -rf "$OUT"; mkdir -p "$OUT"
+GLOG="$WORK/rename.log"
+if SOURCE_SHA256="$SHA" GRAB_FROM=/system/etc/build.prop GRAB_TO=/system/etc/g0-build.prop GRAB_MODE=file \
+   bash "$GSI" >"$GLOG" 2>&1; then
+  if [ -f "$OUT/system/etc/g0-build.prop" ] && [ ! -e "$OUT/system/etc/build.prop" ]; then
+    echo "  PASS: renamed to g0-build.prop"
+  else
+    echo "  FAIL: rename not honoured: $(cd "$OUT" && find . -type f | tr '\n' ' ')"; FAIL=1
+  fi
+else
+  echo "  FAIL: renamed file grab failed"; sed 's/^/    /' "$GLOG"; FAIL=1
+fi
+
 echo
 if [ "$FAIL" = 0 ]; then echo "test/grabbers: ALL PASS"; else echo "test/grabbers: FAILURES"; exit 1; fi

@@ -20,9 +20,18 @@ depends = ["google-framework@$version", "aosp-providers@$version"]
 
 [[version.grab]]
 source       = "gms-gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["GoogleContacts*",
+                "GoogleContactsSyncAdapter*"]
 install_mode = "tracked"
 args         = { optional = true }
-include      = ["priv-app/GoogleContacts*", "app/GoogleContacts*", "priv-app/GoogleContactsSyncAdapter*", "app/GoogleContactsSyncAdapter*"]
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["GoogleContacts*",
+                "GoogleContactsSyncAdapter*"]
+install_mode = "tracked"
+args         = { optional = true }

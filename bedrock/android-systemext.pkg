@@ -26,14 +26,14 @@ source       = "gsi:10"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:10"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "11"
@@ -44,14 +44,14 @@ source       = "gsi:11"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:11"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "12"
@@ -62,14 +62,14 @@ source       = "gsi:12"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:12"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "13"
@@ -80,14 +80,14 @@ source       = "gsi:13"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:13"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "14"
@@ -98,14 +98,14 @@ source       = "gsi:14"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:14"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "15"
@@ -116,14 +116,14 @@ source       = "gsi:15"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:15"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "16"
@@ -134,14 +134,14 @@ source       = "gsi:16"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:16"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "17"
@@ -152,14 +152,14 @@ source       = "gsi:17"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:17"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "18"
@@ -170,12 +170,11 @@ source       = "gsi:18"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:18"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
-args         = { optional = "true" }
-
+args         = { optional = true }

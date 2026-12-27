@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+# End-to-end build test against a fixture "GSI": a small ext4 image zipped like
+# a GSI distribution, plus a throwaway repo whose packages exercise
+#   * image-root files (build.prop, init.rc)      -> what makes the image boot
+#   * plain /system grabs                         -> what makes it usable
+#   * partition = priv-app / data                 -> install location + divert
+# It then runs repo add/sync, install, files, plan, build and verify, and checks
+# the produced image by mounting it. Offline: every source is a file:// URL.
+#
+# Skips gracefully when the image tools are missing (see test/README).
+set -Eeuo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+BEDROCK="$ROOT/scripts/bedrock.sh"
+FAIL=0
+pass(){ echo "  PASS: $*"; }
+fail(){ echo "  FAIL: $*"; FAIL=1; }
+
+echo "== end-to-end build test =="
+for t in mke2fs zip unzip jq sha256sum getfattr fuse2fs; do
+  if ! command -v "$t" >/dev/null 2>&1; then
+    echo "SKIP: $t not available (install e2fsprogs, e2fsprogs-fuse, attr, zip, jq)"
+    exit 0
+  fi
+done
+if ! command -v make_ext4fs >/dev/null 2>&1; then
+  if ! command -v fakeroot >/dev/null 2>&1; then
+    echo "SKIP: no image builder (install make_ext4fs, or e2fsprogs + fakeroot)"
+    exit 0
+  fi
+fi
+
+WORK="$(mktemp -d)"
+cleanup(){
+  [ -n "${MNT:-}" ] && { fusermount3 -u "$MNT" 2>/dev/null || fusermount -u "$MNT" 2>/dev/null || umount "$MNT" 2>/dev/null; } || true
+  # BEDROCK_TEST_KEEP=1 keeps the scratch dir for debugging
+  [ "${BEDROCK_TEST_KEEP:-0}" = 1 ] && { echo "kept: $WORK"; return; }
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# ---------------------------------------------------------------- fixture GSI
+# A GSI is system-as-root: the image root *is* /system, so build.prop and
+# init.rc sit at the root of the image, and system_ext/product are directories
+# at that root too.
+FS="$WORK/fsroot"
+mkdir -p "$FS/bin" "$FS/etc/permissions" "$FS/fonts" "$FS/framework" \
+         "$FS/priv-app/Settings" "$FS/system_ext/priv-app/SystemUI" \
+         "$FS/system_ext/priv-app/Launcher3QuickStep" "$FS/lib64" "$FS/apex"
+printf 'ro.build.version.release=18\nro.build.id=FIXTURE\n' > "$FS/build.prop"
+printf 'import /init.environ.rc\n' > "$FS/init.rc"
+printf '#!/system/bin/sh\necho init\n' > "$FS/bin/init"
+printf 'shell stub\n' > "$FS/bin/sh"
+printf '127.0.0.1 localhost\n' > "$FS/etc/hosts"
+printf '<permissions/>\n' > "$FS/etc/permissions/platform.xml"
+printf '<permissions fixture="google"/>\n' > "$FS/etc/permissions/privapp-permissions-google.xml"
+printf 'font stub\n' > "$FS/fonts/Roboto-Regular.ttf"
+printf 'jar stub\n' > "$FS/framework/framework.jar"
+printf 'apk stub\n' > "$FS/framework/com.google.android.extensions.jar"
+printf 'Settings apk stub\n' > "$FS/priv-app/Settings/Settings.apk"
+printf 'SystemUI apk stub\n' > "$FS/system_ext/priv-app/SystemUI/SystemUI.apk"
+printf 'Launcher apk stub\n' > "$FS/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk"
+printf 'libc stub\n' > "$FS/lib64/libc.so"
+printf 'apex stub\n' > "$FS/apex/com.android.runtime.apex"
+chmod 0755 "$FS/bin/init" "$FS/bin/sh"
+chmod 0644 "$FS/build.prop" "$FS/init.rc"
+
+LABEL="u:object_r:system_file:s0"
+setfattr -n security.selinux -v "$LABEL" "$FS/bin/init" 2>/dev/null || true
+
+mke2fs -q -F -t ext4 -b 4096 -d "$FS" "$WORK/system.img" 16384   # 64 MiB
+# a GSI zip also carries vbmeta.img, which is not a filesystem: the grabber must
+# skip it instead of failing the whole build
+printf 'not-a-filesystem' > "$WORK/vbmeta.img"
+( cd "$WORK" && zip -q -r gsi.zip system.img vbmeta.img )
+SHA="$(sha256sum "$WORK/gsi.zip" | awk '{print $1}')"
+
+# ------------------------------------------------------------- fixture repo
+REPO="$WORK/repo"
+mkdir -p "$REPO/bedrock"
+cat > "$REPO/repo.toml" <<'EOF'
+schema = 1
+
+[repo]
+name        = "fixture"
+description = "end-to-end build fixture"
+priority    = 100
+
+[repo.layout]
+system_ext = "flattened"
+product    = "flattened"
+EOF
+
+cat > "$REPO/sources.toml" <<EOF
+schema = 1
+
+[sources."gsi:18"]
+kind    = "gsi"
+url     = "file://$WORK/gsi.zip"
+sha256  = "$SHA"
+arch    = "arm64"
+grabber = "gsi"
+EOF
+
+# base: the image-root files and the trees the boot chain needs. Without these
+# the image cannot boot, whatever else is installed.
+cat > "$REPO/bedrock/base.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "base"
+description = "fixture: image-root files and core trees"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "*"
+depends = []
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/build.prop"
+to     = "/system/build.prop"
+type   = "file"
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/init.rc"
+to     = "/system/init.rc"
+type   = "file"
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/bin"
+to     = "/system/bin"
+type   = "tree"
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/etc"
+to     = "/system/etc"
+type   = "tree"
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/fonts"
+to     = "/system/fonts"
+type   = "tree"
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/framework"
+to     = "/system/framework"
+type   = "tree"
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/lib64"
+to     = "/system/lib64"
+type   = "tree"
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/apex"
+to     = "/system/apex"
+type   = "tree"
+
+# a path this GSI does not ship: optional grabs must not fail the build
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/xbin"
+to     = "/system/xbin"
+type   = "tree"
+args   = { optional = true }
+EOF
+
+# ui: a system_ext file grab, plus a grab whose destination is chosen by
+# `partition` (the option added for the audit) instead of written out by hand.
+cat > "$REPO/bedrock/ui.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "ui"
+description = "fixture: SystemUI and a partition-placed Settings"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "*"
+depends = ["base@$version"]
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/system_ext/priv-app/SystemUI/SystemUI.apk"
+to     = "/system/system_ext/priv-app/SystemUI/SystemUI.apk"
+type   = "file"
+
+[[version.grab]]
+source    = "gsi:$version"
+partition = "priv-app"
+from      = "/system/priv-app"
+include   = ["Settings*"]
+type      = "tree"
+EOF
+
+# dataapp: partition = data installs to /data by the flasher, never into the
+# read-only image (partition supplies the container, the type and the mode).
+cat > "$REPO/bedrock/dataapp.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "dataapp"
+description = "fixture: an app that belongs on /data"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "*"
+depends = ["base@$version"]
+
+[[version.grab]]
+source    = "gsi:$version"
+partition = "data"
+from      = "/system/framework/framework.jar"
+to        = "framework.jar"
+type      = "apk"
+EOF
+
+export BEDROCK_HOME="$WORK/home"
+export BEDROCK_ALLOW_UNPINNED=0
+
+# --------------------------------------------------------------- repo + plan
+echo "-- repo add/sync"
+if bash "$BEDROCK" repo add fixture "file://$REPO" >"$WORK/add.log" 2>&1; then
+  pass "repo registered"
+else
+  fail "repo add"; sed 's/^/    /' "$WORK/add.log"
+fi
+if bash "$BEDROCK" repo sync fixture >"$WORK/sync.log" 2>&1; then
+  pass "repo synced"
+else
+  fail "repo sync"; sed 's/^/    /' "$WORK/sync.log"
+fi
+if grep -q "parsed 3 packages" "$WORK/sync.log"; then
+  pass "3 packages parsed"
+else
+  fail "unexpected package count"; sed 's/^/    /' "$WORK/sync.log"
+fi
+
+echo "-- files: partition option"
+bash "$BEDROCK" files ui@18 > "$WORK/files.log" 2>&1 || true
+if grep -q "^/system/priv-app " "$WORK/files.log"; then
+  pass "partition = priv-app placed Settings in /system/priv-app"
+else
+  fail "partition = priv-app"; sed 's/^/    /' "$WORK/files.log"
+fi
+if grep -q "/system/system_ext/priv-app/SystemUI/SystemUI.apk" "$WORK/files.log"; then
+  pass "explicit /system/system_ext path untouched"
+else
+  fail "system_ext path"; sed 's/^/    /' "$WORK/files.log"
+fi
+bash "$BEDROCK" files dataapp@18 > "$WORK/files-data.log" 2>&1 || true
+if grep -q "^/data/app/framework.jar .*oneshot" "$WORK/files-data.log"; then
+  pass "partition = data placed the app on /data"
+else
+  fail "partition = data"; sed 's/^/    /' "$WORK/files-data.log"
+fi
+
+echo "-- install + plan"
+if bash "$BEDROCK" install base@18 ui@18 dataapp@18 >"$WORK/install.log" 2>&1; then
+  pass "installed base@18 ui@18 dataapp@18"
+else
+  fail "install"; sed 's/^/    /' "$WORK/install.log"
+fi
+if bash "$BEDROCK" plan --json >"$WORK/plan.json" 2>"$WORK/plan.log"; then
+  if [ "$(jq '.packages | length' "$WORK/plan.json")" = 3 ]; then
+    pass "plan resolves 3 packages"
+  else
+    fail "plan package count: $(jq -c '[.packages[].name]' "$WORK/plan.json")"
+  fi
+else
+  fail "plan"; sed 's/^/    /' "$WORK/plan.log"
+fi
+
+# ------------------------------------------------------------------- build
+echo "-- build"
+IMG="$WORK/out/system.img"
+if bash "$BEDROCK" build -o "$IMG" >"$WORK/build.log" 2>&1; then
+  pass "build succeeded"
+else
+  fail "build failed"; sed 's/^/    /' "$WORK/build.log"
+fi
+[ -s "$IMG" ] || fail "no image written"
+# an optional grab that matches nothing is fine; a package that contributes
+# nothing at all is reported
+if grep -q "contributed no files" "$WORK/build.log"; then
+  fail "a package contributed nothing: $(grep 'contributed no files' "$WORK/build.log" | head -n1)"
+fi
+
+MNT="$WORK/mnt"
+mkdir -p "$MNT"
+if fusermount3 --version >/dev/null 2>&1 || command -v fusermount >/dev/null 2>&1; then :; fi
+if fuse2fs -o ro "$IMG" "$MNT" 2>/dev/null; then
+  # image root is the content of /system: build.prop sits at the root
+  for f in build.prop init.rc bin/init etc/hosts fonts/Roboto-Regular.ttf \
+           system_ext/priv-app/SystemUI/SystemUI.apk \
+           priv-app/Settings/Settings.apk framework/framework.jar; do
+    if [ -e "$MNT/$f" ]; then pass "image contains $f"; else fail "image is missing $f"; fi
+  done
+  if [ -e "$MNT/xbin" ]; then fail "optional grab created /xbin out of nothing"; else pass "optional grab skipped cleanly"; fi
+  if [ ! -e "$MNT/system/bin/init" ]; then
+    pass "no stray /system level inside the image root"
+  else
+    fail "grabs landed under a /system directory inside the image"
+  fi
+  fusermount3 -u "$MNT" 2>/dev/null || fusermount -u "$MNT" 2>/dev/null || umount "$MNT" 2>/dev/null || true
+else
+  fail "cannot mount the built image"
+fi
+
+echo "-- data-apps diversion"
+DATA="$IMG.data-apps"
+if [ -f "$DATA/manifest.jsonl" ]; then
+  if jq -e 'select(.package == "dataapp") | .install_mode == "oneshot"' "$DATA/manifest.jsonl" >/dev/null 2>&1; then
+    pass "dataapp diverted to /data as oneshot"
+  else
+    fail "dataapp manifest: $(cat "$DATA/manifest.jsonl")"
+  fi
+  if [ -f "$DATA/dataapp/g0-framework.jar" ]; then
+    pass "dataapp payload staged in .data-apps/"
+  else
+    fail "dataapp payload missing from .data-apps/"
+  fi
+else
+  fail "no data-apps manifest: partition = data did not divert the app"
+fi
+
+echo "-- fs_config paths are image-root relative"
+FSC="$(find "$BEDROCK_HOME/staging" -name fs_config -type f | head -n1)"
+if [ -n "$FSC" ]; then
+  if grep -q "^bin/init 0 0 755" "$FSC"; then
+    pass "fs_config: bin/init 0 0 755"
+  else
+    fail "fs_config has no 'bin/init 0 0 755' entry: $(grep -m3 'init' "$FSC" || true)"
+  fi
+  if grep -q "^system/bin/init" "$FSC"; then
+    fail "fs_config uses a system/ prefix (inert: make_ext4fs bsearches exact paths)"
+  else
+    pass "fs_config has no system/ prefixed entries"
+  fi
+  if grep -q "^system_ext/priv-app/SystemUI/SystemUI.apk 0 0" "$FSC"; then
+    pass "fs_config covers system_ext content"
+  else
+    fail "fs_config misses system_ext content"
+  fi
+else
+  fail "no fs_config written by the build"
+fi
+
+echo "-- metadata"
+META="$IMG.bedrock-meta.json"
+if [ -f "$META" ]; then
+  if [ "$(jq '.plan.packages | length' "$META")" = 3 ]; then
+    pass "meta records the 3-package plan"
+  else
+    fail "meta plan: $(jq -c '[.plan.packages[].name]' "$META")"
+  fi
+  if [ "$(jq '.data_apps | length' "$META")" = 1 ]; then
+    pass "meta records the diverted data app"
+  else
+    fail "meta data_apps: $(jq -c '.data_apps' "$META")"
+  fi
+else
+  fail "no build metadata written"
+fi
+
+echo "-- verify"
+if bash "$BEDROCK" verify "$IMG" >"$WORK/verify.log" 2>&1; then
+  pass "verify OK"
+else
+  # Without CAP_SYS_ADMIN the staging tree cannot carry security.selinux, so a
+  # non-root run must fail for that reason and no other.
+  if grep -q "lack a security.selinux label" "$WORK/verify.log"; then
+    pass "verify failed only on labeling (unprivileged run)"
+    if grep -Eq "build.prop missing|init.rc missing|/bin/init missing|missing from the image root" "$WORK/verify.log"; then
+      fail "verify found a real layout problem: $(grep -E 'build.prop|init.rc|bin/init|missing from' "$WORK/verify.log" | head -n3)"
+    fi
+  else
+    fail "verify failed"; sed 's/^/    /' "$WORK/verify.log"
+  fi
+fi
+
+echo
+if [ "$FAIL" = 0 ]; then echo "test/build: ALL PASS"; else echo "test/build: FAILURES"; exit 1; fi
