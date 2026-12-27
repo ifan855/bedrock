@@ -8,7 +8,11 @@ description = "AOSP Email and Exchange (com.android.email)"
 license     = "Apache-2.0"
 
 # Email (packages/apps/Email) + Exchange2 (packages/apps/Exchange): in handheld_product.mk on Android 10 and in the system image on 8/9; dropped from GSI product lists after 10, hence no later versions.
-# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# One grab per partition (partition = "app"|"priv-app"|"product/*"|"system_ext/*"): the module's
+# partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so every
+# location is covered and whichever the GSI actually ships is the one that lands. The grabs are optional
+# because a given release ships the app in only one of them; if none match, build warns that the package
+# contributed nothing instead of writing a partial image silently. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
 
 [[version]]
 id      = "8"
@@ -17,14 +21,58 @@ compat  = { framework_min = 8, framework_max = 10 }
 
 [[version.grab]]
 source       = "gsi:8"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
 install_mode = "tracked"
-include      = ["app/Email*", "priv-app/Email*", "product/app/Email*", "product/priv-app/Email*",
-           "system_ext/app/Email*", "system_ext/priv-app/Email*", "app/Exchange2*",
-           "priv-app/Exchange2*", "product/app/Exchange2*", "product/priv-app/Exchange2*",
-           "system_ext/app/Exchange2*", "system_ext/priv-app/Exchange2*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "product/app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:8"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
 [[version]]
 id      = "9"
 depends = ["android@9"]
@@ -32,14 +80,58 @@ compat  = { framework_min = 8, framework_max = 10 }
 
 [[version.grab]]
 source       = "gsi:9"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
 install_mode = "tracked"
-include      = ["app/Email*", "priv-app/Email*", "product/app/Email*", "product/priv-app/Email*",
-           "system_ext/app/Email*", "system_ext/priv-app/Email*", "app/Exchange2*",
-           "priv-app/Exchange2*", "product/app/Exchange2*", "product/priv-app/Exchange2*",
-           "system_ext/app/Exchange2*", "system_ext/priv-app/Exchange2*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "product/app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:9"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
 [[version]]
 id      = "10"
 depends = ["android@10"]
@@ -47,11 +139,54 @@ compat  = { framework_min = 8, framework_max = 10 }
 
 [[version.grab]]
 source       = "gsi:10"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
 install_mode = "tracked"
-include      = ["app/Email*", "priv-app/Email*", "product/app/Email*", "product/priv-app/Email*",
-           "system_ext/app/Email*", "system_ext/priv-app/Email*", "app/Exchange2*",
-           "priv-app/Exchange2*", "product/app/Exchange2*", "product/priv-app/Exchange2*",
-           "system_ext/app/Exchange2*", "system_ext/priv-app/Exchange2*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "product/app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Email*",
+                "Exchange2*"]
+install_mode = "tracked"
+args         = { optional = true }

@@ -26,28 +26,28 @@ source       = "gsi:10"
 from         = "/system/product/etc"
 to           = "/system/product/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:10"
 from         = "/system/product/media"
 to           = "/system/product/media"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:10"
 from         = "/system/product/overlay"
 to           = "/system/product/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:10"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "11"
@@ -58,28 +58,28 @@ source       = "gsi:11"
 from         = "/system/product/etc"
 to           = "/system/product/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:11"
 from         = "/system/product/media"
 to           = "/system/product/media"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:11"
 from         = "/system/product/overlay"
 to           = "/system/product/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:11"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "12"
@@ -90,28 +90,28 @@ source       = "gsi:12"
 from         = "/system/product/etc"
 to           = "/system/product/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:12"
 from         = "/system/product/media"
 to           = "/system/product/media"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:12"
 from         = "/system/product/overlay"
 to           = "/system/product/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:12"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "13"
@@ -122,28 +122,28 @@ source       = "gsi:13"
 from         = "/system/product/etc"
 to           = "/system/product/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:13"
 from         = "/system/product/media"
 to           = "/system/product/media"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:13"
 from         = "/system/product/overlay"
 to           = "/system/product/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:13"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "14"
@@ -154,28 +154,28 @@ source       = "gsi:14"
 from         = "/system/product/etc"
 to           = "/system/product/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:14"
 from         = "/system/product/media"
 to           = "/system/product/media"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:14"
 from         = "/system/product/overlay"
 to           = "/system/product/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:14"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "15"
@@ -186,28 +186,28 @@ source       = "gsi:15"
 from         = "/system/product/etc"
 to           = "/system/product/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:15"
 from         = "/system/product/media"
 to           = "/system/product/media"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:15"
 from         = "/system/product/overlay"
 to           = "/system/product/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:15"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "16"
@@ -218,28 +218,28 @@ source       = "gsi:16"
 from         = "/system/product/etc"
 to           = "/system/product/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:16"
 from         = "/system/product/media"
 to           = "/system/product/media"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:16"
 from         = "/system/product/overlay"
 to           = "/system/product/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:16"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "17"
@@ -250,28 +250,28 @@ source       = "gsi:17"
 from         = "/system/product/etc"
 to           = "/system/product/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:17"
 from         = "/system/product/media"
 to           = "/system/product/media"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:17"
 from         = "/system/product/overlay"
 to           = "/system/product/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:17"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "18"
@@ -282,26 +282,25 @@ source       = "gsi:18"
 from         = "/system/product/etc"
 to           = "/system/product/etc"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:18"
 from         = "/system/product/media"
 to           = "/system/product/media"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:18"
 from         = "/system/product/overlay"
 to           = "/system/product/overlay"
 type         = "tree"
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:18"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
 type         = "tree"
-args         = { optional = "true" }
-
+args         = { optional = true }

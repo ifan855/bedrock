@@ -8,7 +8,11 @@ description = "AOSP WallpaperCropper (com.android.wallpaper.cropper)"
 license     = "Apache-2.0"
 
 # WallpaperCropper (packages/apps/WallpaperCropper): handheld_product.mk on 10, handheld_system_ext.mk from 11.
-# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# One grab per partition (partition = "app"|"priv-app"|"product/*"|"system_ext/*"): the module's
+# partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so every
+# location is covered and whichever the GSI actually ships is the one that lands. The grabs are optional
+# because a given release ships the app in only one of them; if none match, build warns that the package
+# contributed nothing instead of writing a partial image silently. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
 # Used by Gallery2 and ThemePicker when setting a wallpaper.
 
 [[version]]
@@ -17,10 +21,48 @@ depends = ["android@$version"]
 
 [[version.grab]]
 source       = "gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["WallpaperCropper*"]
 install_mode = "tracked"
-include      = ["app/WallpaperCropper*", "priv-app/WallpaperCropper*", "product/app/WallpaperCropper*",
-           "product/priv-app/WallpaperCropper*", "system_ext/app/WallpaperCropper*",
-           "system_ext/priv-app/WallpaperCropper*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["WallpaperCropper*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/app"
+type         = "tree"
+include      = ["WallpaperCropper*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["WallpaperCropper*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["WallpaperCropper*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["WallpaperCropper*"]
+install_mode = "tracked"
+args         = { optional = true }

@@ -64,4 +64,3 @@ compat  = { framework_min = 17, framework_max = 17 }
 id      = "18"
 depends = ["aosp-camera@18", "aosp-gallery@18", "aosp-dialer@18", "aosp-contacts@18", "aosp-calendar@18", "aosp-clock@18", "aosp-messaging@18", "aosp-music@18", "aosp-documentsui@18", "aosp-themepicker@18", "aosp-livewallpapers@18", "aosp-wallpapercropper@18", "aosp-quicksearch@18", "aosp-emergencyinfo@18", "aosp-easteregg@18", "aosp-phototable@18", "aosp-accessibilitymenu@18", "aosp-credentialmanager@18", "aosp-devicediagnostics@18", "aosp-avatarpicker@18"]
 compat  = { framework_min = 18, framework_max = 18 }
-

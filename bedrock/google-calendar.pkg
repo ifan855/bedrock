@@ -17,8 +17,18 @@ depends = ["android@$version", "google-framework@$version", "aosp-providers@$ver
 
 [[version.grab]]
 source       = "gms-gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["Calendar*",
+                "GoogleCalendar*"]
 install_mode = "tracked"
-include      = ["app/Calendar*", "priv-app/Calendar*", "app/GoogleCalendar*", "priv-app/GoogleCalendar*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Calendar*",
+                "GoogleCalendar*"]
+install_mode = "tracked"
+args         = { optional = true }

@@ -134,7 +134,7 @@ from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
 include      = ["dex2oat*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "13"
@@ -159,7 +159,7 @@ from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
 include      = ["dex2oat*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "14"
@@ -184,7 +184,7 @@ from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
 include      = ["dex2oat*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "15"
@@ -209,7 +209,7 @@ from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
 include      = ["dex2oat*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "16"
@@ -234,7 +234,7 @@ from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
 include      = ["dex2oat*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "17"
@@ -259,7 +259,7 @@ from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
 include      = ["dex2oat*"]
-args         = { optional = "true" }
+args         = { optional = true }
 
 [[version]]
 id      = "18"
@@ -284,4 +284,4 @@ from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
 include      = ["dex2oat*"]
-args         = { optional = "true" }
+args         = { optional = true }

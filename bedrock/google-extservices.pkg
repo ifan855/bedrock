@@ -12,6 +12,9 @@ license     = "Proprietary (Google)"
 # ranking, assistant bindings), and com.google.android.ext.shared backs the
 # shared extension machinery. Both are priv-apps on MindTheGapps-style GMS
 # GSIs; without them GmsCore misbehaves on an AOSP base.
+# install_mode is tracked (in the image), not oneshot: the framework resolves
+# config_extServicesPackage to a *system* component, and a /data install loses
+# both the privileged permissions and the guaranteed presence at boot.
 
 [[version]]
 id      = "*"
@@ -19,8 +22,18 @@ depends = ["google-framework@$version"]
 
 [[version.grab]]
 source       = "gms-gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
-install_mode = "oneshot"
-include      = ["priv-app/GoogleExtServices*", "app/GoogleExtServices*", "priv-app/GoogleExtShared*", "app/GoogleExtShared*"]
+include      = ["GoogleExtServices*",
+                "GoogleExtShared*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gms-gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["GoogleExtServices*",
+                "GoogleExtShared*"]
+install_mode = "tracked"
+args         = { optional = true }

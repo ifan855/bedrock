@@ -10,7 +10,11 @@ license     = "Apache-2.0"
 # Grouped telephony plumbing from handheld_system.mk, telephony_system.mk, telephony_product.mk and telephony_system_ext.mk: Telecom (com.android.server.telecom) and TeleService (com.android.phone) are the calling framework, MmsService backs SMS/MMS.
 # ImsServiceEntitlement only exists from Android 12 and CarrierConfig lives in product on 10, system_ext after — the union includes cover the moves; absent modules simply match nothing on versions that predate them.
 # Pulled in by the android metapackage; depends on aosp-providers (TelephonyProvider) but not on android itself (avoids a cycle, see aosp-providers).
-# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# One grab per partition (partition = "app"|"priv-app"|"product/*"|"system_ext/*"): the module's
+# partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so every
+# location is covered and whichever the GSI actually ships is the one that lands. The grabs are optional
+# because a given release ships the app in only one of them; if none match, build warns that the package
+# contributed nothing instead of writing a partial image silently. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
 
 [[version]]
 id      = "*"
@@ -18,38 +22,120 @@ depends = ["aosp-providers@$version"]
 
 [[version.grab]]
 source       = "gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["CallLogBackup*",
+                "CarrierConfig*",
+                "CarrierDefaultApp*",
+                "CellBroadcastLegacyApp*",
+                "ImsServiceEntitlement*",
+                "MmsService*",
+                "ONS*",
+                "SecureElement*",
+                "SimAppDialog*",
+                "Stk*",
+                "Tag*",
+                "TeleService*",
+                "Telecom*"]
 install_mode = "tracked"
-include      = ["app/Telecom*", "priv-app/Telecom*", "product/app/Telecom*",
-           "product/priv-app/Telecom*", "system_ext/app/Telecom*", "system_ext/priv-app/Telecom*",
-           "app/TeleService*", "priv-app/TeleService*", "product/app/TeleService*",
-           "product/priv-app/TeleService*", "system_ext/app/TeleService*",
-           "system_ext/priv-app/TeleService*", "app/MmsService*", "priv-app/MmsService*",
-           "product/app/MmsService*", "product/priv-app/MmsService*", "system_ext/app/MmsService*",
-           "system_ext/priv-app/MmsService*", "app/Stk*", "priv-app/Stk*", "product/app/Stk*",
-           "product/priv-app/Stk*", "system_ext/app/Stk*", "system_ext/priv-app/Stk*", "app/Tag*",
-           "priv-app/Tag*", "product/app/Tag*", "product/priv-app/Tag*", "system_ext/app/Tag*",
-           "system_ext/priv-app/Tag*", "app/SecureElement*", "priv-app/SecureElement*",
-           "product/app/SecureElement*", "product/priv-app/SecureElement*",
-           "system_ext/app/SecureElement*", "system_ext/priv-app/SecureElement*",
-           "app/SimAppDialog*", "priv-app/SimAppDialog*", "product/app/SimAppDialog*",
-           "product/priv-app/SimAppDialog*", "system_ext/app/SimAppDialog*",
-           "system_ext/priv-app/SimAppDialog*", "app/CarrierConfig*", "priv-app/CarrierConfig*",
-           "product/app/CarrierConfig*", "product/priv-app/CarrierConfig*",
-           "system_ext/app/CarrierConfig*", "system_ext/priv-app/CarrierConfig*",
-           "app/ImsServiceEntitlement*", "priv-app/ImsServiceEntitlement*",
-           "product/app/ImsServiceEntitlement*", "product/priv-app/ImsServiceEntitlement*",
-           "system_ext/app/ImsServiceEntitlement*", "system_ext/priv-app/ImsServiceEntitlement*",
-           "app/CellBroadcastLegacyApp*", "priv-app/CellBroadcastLegacyApp*",
-           "product/app/CellBroadcastLegacyApp*", "product/priv-app/CellBroadcastLegacyApp*",
-           "system_ext/app/CellBroadcastLegacyApp*", "system_ext/priv-app/CellBroadcastLegacyApp*",
-           "app/CarrierDefaultApp*", "priv-app/CarrierDefaultApp*",
-           "product/app/CarrierDefaultApp*", "product/priv-app/CarrierDefaultApp*",
-           "system_ext/app/CarrierDefaultApp*", "system_ext/priv-app/CarrierDefaultApp*",
-           "app/ONS*", "priv-app/ONS*", "product/app/ONS*", "product/priv-app/ONS*",
-           "system_ext/app/ONS*", "system_ext/priv-app/ONS*", "app/CallLogBackup*",
-           "priv-app/CallLogBackup*", "product/app/CallLogBackup*",
-           "product/priv-app/CallLogBackup*", "system_ext/app/CallLogBackup*",
-           "system_ext/priv-app/CallLogBackup*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["CallLogBackup*",
+                "CarrierConfig*",
+                "CarrierDefaultApp*",
+                "CellBroadcastLegacyApp*",
+                "ImsServiceEntitlement*",
+                "MmsService*",
+                "ONS*",
+                "SecureElement*",
+                "SimAppDialog*",
+                "Stk*",
+                "Tag*",
+                "TeleService*",
+                "Telecom*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/app"
+type         = "tree"
+include      = ["CallLogBackup*",
+                "CarrierConfig*",
+                "CarrierDefaultApp*",
+                "CellBroadcastLegacyApp*",
+                "ImsServiceEntitlement*",
+                "MmsService*",
+                "ONS*",
+                "SecureElement*",
+                "SimAppDialog*",
+                "Stk*",
+                "Tag*",
+                "TeleService*",
+                "Telecom*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["CallLogBackup*",
+                "CarrierConfig*",
+                "CarrierDefaultApp*",
+                "CellBroadcastLegacyApp*",
+                "ImsServiceEntitlement*",
+                "MmsService*",
+                "ONS*",
+                "SecureElement*",
+                "SimAppDialog*",
+                "Stk*",
+                "Tag*",
+                "TeleService*",
+                "Telecom*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["CallLogBackup*",
+                "CarrierConfig*",
+                "CarrierDefaultApp*",
+                "CellBroadcastLegacyApp*",
+                "ImsServiceEntitlement*",
+                "MmsService*",
+                "ONS*",
+                "SecureElement*",
+                "SimAppDialog*",
+                "Stk*",
+                "Tag*",
+                "TeleService*",
+                "Telecom*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["CallLogBackup*",
+                "CarrierConfig*",
+                "CarrierDefaultApp*",
+                "CellBroadcastLegacyApp*",
+                "ImsServiceEntitlement*",
+                "MmsService*",
+                "ONS*",
+                "SecureElement*",
+                "SimAppDialog*",
+                "Stk*",
+                "Tag*",
+                "TeleService*",
+                "Telecom*"]
+install_mode = "tracked"
+args         = { optional = true }

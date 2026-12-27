@@ -10,7 +10,11 @@ license     = "Apache-2.0"
 # Grouped infrastructure package (cf. google-framework): the com.android.providers.* apps plus ExternalStorageProvider from handheld_system.mk / base_system.mk. No launcher icons; the matching UIs (AOSP and Google alike) are shells without these.
 # MediaProvider is included for <=10; from Android 11 it ships as the com.android.mediaprovider APEX (android-apex), so the include simply matches nothing there.
 # Pulled in by the android metapackage, hence depends=[] here to avoid a cycle (android -> aosp-providers -> android); same shape as android-base/android-framework.
-# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# One grab per partition (partition = "app"|"priv-app"|"product/*"|"system_ext/*"): the module's
+# partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so every
+# location is covered and whichever the GSI actually ships is the one that lands. The grabs are optional
+# because a given release ships the app in only one of them; if none match, build warns that the package
+# contributed nothing instead of writing a partial image silently. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
 
 [[version]]
 id      = "*"
@@ -18,41 +22,108 @@ depends = []
 
 [[version.grab]]
 source       = "gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["BlockedNumberProvider*",
+                "CalendarProvider*",
+                "ContactsProvider*",
+                "DownloadProvider*",
+                "DownloadProviderUi*",
+                "ExternalStorageProvider*",
+                "MediaProvider*",
+                "PartnerBookmarksProvider*",
+                "SettingsProvider*",
+                "TelephonyProvider*",
+                "UserDictionaryProvider*"]
 install_mode = "tracked"
-include      = ["app/SettingsProvider*", "priv-app/SettingsProvider*", "product/app/SettingsProvider*",
-           "product/priv-app/SettingsProvider*", "system_ext/app/SettingsProvider*",
-           "system_ext/priv-app/SettingsProvider*", "app/ContactsProvider*",
-           "priv-app/ContactsProvider*", "product/app/ContactsProvider*",
-           "product/priv-app/ContactsProvider*", "system_ext/app/ContactsProvider*",
-           "system_ext/priv-app/ContactsProvider*", "app/CalendarProvider*",
-           "priv-app/CalendarProvider*", "product/app/CalendarProvider*",
-           "product/priv-app/CalendarProvider*", "system_ext/app/CalendarProvider*",
-           "system_ext/priv-app/CalendarProvider*", "app/TelephonyProvider*",
-           "priv-app/TelephonyProvider*", "product/app/TelephonyProvider*",
-           "product/priv-app/TelephonyProvider*", "system_ext/app/TelephonyProvider*",
-           "system_ext/priv-app/TelephonyProvider*", "app/DownloadProvider*",
-           "priv-app/DownloadProvider*", "product/app/DownloadProvider*",
-           "product/priv-app/DownloadProvider*", "system_ext/app/DownloadProvider*",
-           "system_ext/priv-app/DownloadProvider*", "app/DownloadProviderUi*",
-           "priv-app/DownloadProviderUi*", "product/app/DownloadProviderUi*",
-           "product/priv-app/DownloadProviderUi*", "system_ext/app/DownloadProviderUi*",
-           "system_ext/priv-app/DownloadProviderUi*", "app/ExternalStorageProvider*",
-           "priv-app/ExternalStorageProvider*", "product/app/ExternalStorageProvider*",
-           "product/priv-app/ExternalStorageProvider*", "system_ext/app/ExternalStorageProvider*",
-           "system_ext/priv-app/ExternalStorageProvider*", "app/UserDictionaryProvider*",
-           "priv-app/UserDictionaryProvider*", "product/app/UserDictionaryProvider*",
-           "product/priv-app/UserDictionaryProvider*", "system_ext/app/UserDictionaryProvider*",
-           "system_ext/priv-app/UserDictionaryProvider*", "app/BlockedNumberProvider*",
-           "priv-app/BlockedNumberProvider*", "product/app/BlockedNumberProvider*",
-           "product/priv-app/BlockedNumberProvider*", "system_ext/app/BlockedNumberProvider*",
-           "system_ext/priv-app/BlockedNumberProvider*", "app/PartnerBookmarksProvider*",
-           "priv-app/PartnerBookmarksProvider*", "product/app/PartnerBookmarksProvider*",
-           "product/priv-app/PartnerBookmarksProvider*",
-           "system_ext/app/PartnerBookmarksProvider*",
-           "system_ext/priv-app/PartnerBookmarksProvider*", "app/MediaProvider*",
-           "priv-app/MediaProvider*", "product/app/MediaProvider*",
-           "product/priv-app/MediaProvider*", "system_ext/app/MediaProvider*",
-           "system_ext/priv-app/MediaProvider*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["BlockedNumberProvider*",
+                "CalendarProvider*",
+                "ContactsProvider*",
+                "DownloadProvider*",
+                "DownloadProviderUi*",
+                "ExternalStorageProvider*",
+                "MediaProvider*",
+                "PartnerBookmarksProvider*",
+                "SettingsProvider*",
+                "TelephonyProvider*",
+                "UserDictionaryProvider*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/app"
+type         = "tree"
+include      = ["BlockedNumberProvider*",
+                "CalendarProvider*",
+                "ContactsProvider*",
+                "DownloadProvider*",
+                "DownloadProviderUi*",
+                "ExternalStorageProvider*",
+                "MediaProvider*",
+                "PartnerBookmarksProvider*",
+                "SettingsProvider*",
+                "TelephonyProvider*",
+                "UserDictionaryProvider*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["BlockedNumberProvider*",
+                "CalendarProvider*",
+                "ContactsProvider*",
+                "DownloadProvider*",
+                "DownloadProviderUi*",
+                "ExternalStorageProvider*",
+                "MediaProvider*",
+                "PartnerBookmarksProvider*",
+                "SettingsProvider*",
+                "TelephonyProvider*",
+                "UserDictionaryProvider*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["BlockedNumberProvider*",
+                "CalendarProvider*",
+                "ContactsProvider*",
+                "DownloadProvider*",
+                "DownloadProviderUi*",
+                "ExternalStorageProvider*",
+                "MediaProvider*",
+                "PartnerBookmarksProvider*",
+                "SettingsProvider*",
+                "TelephonyProvider*",
+                "UserDictionaryProvider*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["BlockedNumberProvider*",
+                "CalendarProvider*",
+                "ContactsProvider*",
+                "DownloadProvider*",
+                "DownloadProviderUi*",
+                "ExternalStorageProvider*",
+                "MediaProvider*",
+                "PartnerBookmarksProvider*",
+                "SettingsProvider*",
+                "TelephonyProvider*",
+                "UserDictionaryProvider*"]
+install_mode = "tracked"
+args         = { optional = true }

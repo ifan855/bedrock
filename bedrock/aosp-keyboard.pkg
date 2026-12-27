@@ -38,4 +38,4 @@ to           = "/system/lib"
 type         = "tree"
 install_mode = "tracked"
 include      = ["libjni_latinime*"]
-args         = { optional = "true" }
+args         = { optional = true }

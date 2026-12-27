@@ -8,7 +8,11 @@ description = "AOSP Contacts (com.android.contacts)"
 license     = "Apache-2.0"
 
 # Contacts (packages/apps/Contacts), privileged + product_specific, in handheld_product.mk on 10+.
-# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# One grab per partition (partition = "app"|"priv-app"|"product/*"|"system_ext/*"): the module's
+# partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so every
+# location is covered and whichever the GSI actually ships is the one that lands. The grabs are optional
+# because a given release ships the app in only one of them; if none match, build warns that the package
+# contributed nothing instead of writing a partial image silently. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
 # This is the AOSP contacts UI that google-contacts' older comment assumed was present; it stores into ContactsProvider (aosp-providers).
 
 [[version]]
@@ -17,10 +21,48 @@ depends = ["android@$version", "aosp-providers@$version"]
 
 [[version.grab]]
 source       = "gsi:$version"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["Contacts*"]
 install_mode = "tracked"
-include      = ["app/Contacts*", "priv-app/Contacts*", "product/app/Contacts*",
-           "product/priv-app/Contacts*", "system_ext/app/Contacts*",
-           "system_ext/priv-app/Contacts*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["Contacts*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/app"
+type         = "tree"
+include      = ["Contacts*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["Contacts*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["Contacts*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["Contacts*"]
+install_mode = "tracked"
+args         = { optional = true }

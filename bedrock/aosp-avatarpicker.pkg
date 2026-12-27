@@ -8,7 +8,11 @@ description = "AOSP AvatarPicker (com.android.avatarpicker)"
 license     = "Apache-2.0"
 
 # AvatarPicker (packages/apps/AvatarPicker), in handheld_system_ext.mk from Android 16 behind RELEASE_AVATAR_PICKER_APP, hence the optional grab.
-# Grabbed from /system with include globs covering app/priv-app in system, product and system_ext: the module's partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so the union of locations is grabbed and whichever the GSI ships is picked up — same pattern as google-calendar. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
+# One grab per partition (partition = "app"|"priv-app"|"product/*"|"system_ext/*"): the module's
+# partition changed across Android 8-18 (system before 10, product/system_ext flakes after), so every
+# location is covered and whichever the GSI actually ships is the one that lands. The grabs are optional
+# because a given release ships the app in only one of them; if none match, build warns that the package
+# contributed nothing instead of writing a partial image silently. Provenance: build/make target/product makefiles (handheld_*/telephony_*/aosp_product) in AOSP.
 
 [[version]]
 id      = "16"
@@ -17,14 +21,52 @@ compat  = { framework_min = 16, framework_max = 18 }
 
 [[version.grab]]
 source       = "gsi:16"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["AvatarPicker*"]
 install_mode = "tracked"
-include      = ["app/AvatarPicker*", "priv-app/AvatarPicker*", "product/app/AvatarPicker*",
-           "product/priv-app/AvatarPicker*", "system_ext/app/AvatarPicker*",
-           "system_ext/priv-app/AvatarPicker*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "priv-app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "product/app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
 [[version]]
 id      = "17"
 depends = ["android@17"]
@@ -32,14 +74,52 @@ compat  = { framework_min = 16, framework_max = 18 }
 
 [[version.grab]]
 source       = "gsi:17"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["AvatarPicker*"]
 install_mode = "tracked"
-include      = ["app/AvatarPicker*", "priv-app/AvatarPicker*", "product/app/AvatarPicker*",
-           "product/priv-app/AvatarPicker*", "system_ext/app/AvatarPicker*",
-           "system_ext/priv-app/AvatarPicker*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "priv-app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "product/app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
 [[version]]
 id      = "18"
 depends = ["android@18"]
@@ -47,11 +127,48 @@ compat  = { framework_min = 16, framework_max = 18 }
 
 [[version.grab]]
 source       = "gsi:18"
-from         = "/system"
-to           = "/system"
+partition    = "app"
 type         = "tree"
+include      = ["AvatarPicker*"]
 install_mode = "tracked"
-include      = ["app/AvatarPicker*", "priv-app/AvatarPicker*", "product/app/AvatarPicker*",
-           "product/priv-app/AvatarPicker*", "system_ext/app/AvatarPicker*",
-           "system_ext/priv-app/AvatarPicker*"]
-args         = { optional = "true" }
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "priv-app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "product/app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["AvatarPicker*"]
+install_mode = "tracked"
+args         = { optional = true }

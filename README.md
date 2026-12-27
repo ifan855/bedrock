@@ -335,7 +335,8 @@ mode   = "tree"
 
 - `source` — a named source from `sources.toml` (`"gsi:18"`), or an inline table `{ kind = "apk", url = "...", sha256 = "..." }`. `$version` is substituted.
 - `type` — `file` (default), `tree` (a directory), or `apk`.
-- `from` / `to` — path inside the source and path inside the image. Both are absolute.
+- `from` / `to` — path inside the source and path inside the image. Both are absolute (with `partition`, `to` may be relative to the container).
+- `partition` — optional: the container the grab lands in (`system`, `app`, `priv-app`, `product`, `product/app`, `product/priv-app`, `system_ext`, `system_ext/app`, `system_ext/priv-app`, `data`). bedrock derives `to` and (unless given) `from` from it, so a package does not repeat `/system/priv-app` in every grab. `data` also implies `type = "apk"` and `install_mode = "oneshot"`. Omitting it keeps explicit paths. See [Repository layout](#repository-layout) / docs/layout.md.
 - `include` / `exclude` — globs applied to tree grabs. An empty include means everything.
 - `install_mode` — for APKs: `oneshot`, `tracked`, or `lazily_tracked`. See [Install modes](#install-modes).
 - `args` — free-form table passed to the grabber as `GRAB_ARGS`. Grabber-specific.
@@ -627,7 +628,18 @@ bedrock build -o system.img
 
 `build` resolves the plan, runs each package's grabber against its source in dependency order, assembles a staging tree, and writes the image. The staging tree preserves SELinux labels and fs_config from the sources; files added by packages (third-party APKs, custom files) are labeled against the file_contexts of the android version in the plan.
 
-The image is written in the format the target device expects — sparse ext4 or erofs — based on the device's system partition. On a PC with no device attached, build uses the format of the source GSI unless `--format` is given.
+The image is written in the format the target device expects — sparse ext4 or erofs — based on the device's system partition. On a PC with no device attached, build uses the format of the source GSI unless `--format` is given. `--sparse` asks for an Android sparse ext4 image (fastboot-friendly, but nothing that mounts the file — `verify`, `diff` — can read it back; the default is raw). `--allow-unpinned` builds against sources with an empty `sha256`, which is otherwise refused.
+
+Build says what it could not do instead of shipping a silent hole: a grab marked optional that matched nothing is skipped, and a package whose grabs *all* matched nothing is reported as `contributed no files`.
+
+### Plan
+
+```sh
+bedrock plan            # what build would do, and the warnings that matter
+bedrock plan --json
+```
+
+`plan` is free (it never downloads) and is where the diagnostics live: sources whose URL Google retired (`WARNING`), and notes for unpinned sources and for optional grabs — each listing the packages affected. Exit code 2 means the plan has a conflict.
 
 ### Flash
 

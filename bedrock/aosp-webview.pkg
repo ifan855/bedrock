@@ -61,7 +61,7 @@ to           = "/system/app"
 type         = "tree"
 install_mode = "lazily_tracked"
 include      = ["webview*"]
-args         = { package_id = "com.android.webview", optional = "true" }
+args         = { package_id = "com.android.webview", optional = true }
 
 [[version]]
 id      = "11"
@@ -84,7 +84,7 @@ to           = "/system/app"
 type         = "tree"
 install_mode = "lazily_tracked"
 include      = ["webview*"]
-args         = { package_id = "com.android.webview", optional = "true" }
+args         = { package_id = "com.android.webview", optional = true }
 
 [[version]]
 id      = "12"
@@ -107,7 +107,7 @@ to           = "/system/app"
 type         = "tree"
 install_mode = "lazily_tracked"
 include      = ["webview*"]
-args         = { package_id = "com.android.webview", optional = "true" }
+args         = { package_id = "com.android.webview", optional = true }
 
 [[version]]
 id      = "13"
@@ -130,7 +130,7 @@ to           = "/system/app"
 type         = "tree"
 install_mode = "lazily_tracked"
 include      = ["webview*"]
-args         = { package_id = "com.android.webview", optional = "true" }
+args         = { package_id = "com.android.webview", optional = true }
 
 [[version]]
 id      = "14"
@@ -153,7 +153,7 @@ to           = "/system/app"
 type         = "tree"
 install_mode = "lazily_tracked"
 include      = ["webview*"]
-args         = { package_id = "com.android.webview", optional = "true" }
+args         = { package_id = "com.android.webview", optional = true }
 
 [[version]]
 id      = "15"
@@ -176,7 +176,7 @@ to           = "/system/app"
 type         = "tree"
 install_mode = "lazily_tracked"
 include      = ["webview*"]
-args         = { package_id = "com.android.webview", optional = "true" }
+args         = { package_id = "com.android.webview", optional = true }
 
 [[version]]
 id      = "16"
@@ -199,7 +199,7 @@ to           = "/system/app"
 type         = "tree"
 install_mode = "lazily_tracked"
 include      = ["webview*"]
-args         = { package_id = "com.android.webview", optional = "true" }
+args         = { package_id = "com.android.webview", optional = true }
 
 [[version]]
 id      = "17"
@@ -222,7 +222,7 @@ to           = "/system/app"
 type         = "tree"
 install_mode = "lazily_tracked"
 include      = ["webview*"]
-args         = { package_id = "com.android.webview", optional = "true" }
+args         = { package_id = "com.android.webview", optional = true }
 
 [[version]]
 id      = "18"
@@ -245,4 +245,4 @@ to           = "/system/app"
 type         = "tree"
 install_mode = "lazily_tracked"
 include      = ["webview*"]
-args         = { package_id = "com.android.webview", optional = "true" }
+args         = { package_id = "com.android.webview", optional = true }
