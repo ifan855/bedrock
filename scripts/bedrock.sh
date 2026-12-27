@@ -8,7 +8,7 @@
 # on-device from /system/bin/bedrock with state in /data/bedrock.
 set -Eeuo pipefail
 
-BEDROCK_VERSION="0.1.0"
+BEDROCK_VERSION="0.2.0"
 BEDROCK_REPO_RAW="${BEDROCK_REPO_RAW:-https://raw.githubusercontent.com/ifan855/bedrock/main}"
 
 # --------------------------------------------------------------- payload shim
@@ -668,10 +668,27 @@ _parse_pkg_file(){ # FILE NAMESTEM REPODIR REPO_NAME PRIORITY -> JSON package ob
   printf '%s' "$pj"
 }
 
+_pkg_source_prefix(){ # FILE -> source prefix ("gsi") when the file's grabs reference $version
+  _toml_parse "$1" 2>/dev/null | awk -F'\t' \
+    '$1 == "K" && $3 == "source" { v = $4; gsub(/^"/, "", v); gsub(/"$/, "", v); if (v ~ /\$version/) { p = v; sub(/\$version$/, "", p); sub(/:$/, "", p); print p; exit } }'
+}
+
+_pkg_dep_with_version(){ # FILE -> first dependency name whose spec contains $version
+  _toml_parse "$1" 2>/dev/null | awk -F'\t' \
+    '$1 == "K" && $3 == "depends" && $4 ~ /\$version/ { if (match($4, /"[^"@]+@\$version"/)) { s = substr($4, RSTART + 1, RLENGTH - 2); sub(/@\$version$/, "", s); print s; exit } }'
+}
+
+_pkg_version_ids_from_file(){ # FILE -> newline list of the version ids it spells out
+  _toml_parse "$1" 2>/dev/null | awk -F'\t' \
+    '$1 == "K" && $3 == "id" { v = $4; gsub(/^"/, "", v); gsub(/"$/, "", v); print v }' | sort -u
+}
+
 # ---- id="*" expansion -------------------------------------------------------
 # A [[version]] with id = "*" applies to every version the package has a source
 # for: the sources referenced by its grabs (e.g. "gsi:$version") or, for pure
-# metapackages, the versions of a dependency whose spec contains $version.
+# metapackages, the versions of a dependency whose spec contains $version —
+# walking the dependency chain until a package with a $version source shows up
+# (microg -> android -> android-base -> gsi).
 _expand_star_versions(){ # PKG_NAME REPODIR  (reads/writes $BEDROCK_TMP/pkg-versions.json)
   local pkgname="$1" repodir="$2"
   local needs_star
@@ -695,24 +712,41 @@ _expand_star_versions(){ # PKG_NAME REPODIR  (reads/writes $BEDROCK_TMP/pkg-vers
         _subst_star "$star" "$verlist" && continue
       fi
     fi
-    # 2) fall back to a dependency: read the dep's own .pkg and use ITS source
-    # prefix (e.g. google -> google-framework -> gms-gsi). This works mid-sync,
-    # before packages.json exists.
-    local depname depfile dprefix=""
+    # 2) fall back to a dependency: the candidate versions are the versions of
+    # the dependency the star version points at (the first dep whose spec
+    # contains $version, then its own, and so on). A dep that spells out its
+    # version ids is used directly (android: a metapackage with explicit
+    # per-version depends); otherwise the versions of the source its grabs
+    # reference are used ("gms-gsi:$version" -> gms-gsi:8..18). This works
+    # mid-sync, before packages.json exists.
+    verlist="[]"
+    local depname depfile depids dprefix="" cur next seen=" "
+    local -a pending=()
     depname="$(printf '%s' "$star" | jq -r '
       [.depends[]? | select(type == "string" and test("\\$version"))]
       | map(capture("^(?<n>[^@]+)@\\$version$").n)[0] // empty')"
-    if [ -n "$depname" ]; then
-      depfile="$repodir/bedrock/$depname.pkg"
-      if [ -f "$depfile" ]; then
-        dprefix="$(_toml_parse "$depfile" | awk -F'\t' '$1 == "K" && $3 == "source" { v = $4; gsub(/^"/, "", v); gsub(/"$/, "", v); if (v ~ /\$version/) { p = v; sub(/\$version$/, "", p); sub(/:$/, "", p); print p; exit } }')"
+    [ -n "$depname" ] && pending+=("$depname")
+    while [ "${#pending[@]}" -gt 0 ] && [ "$(printf '%s' "$verlist" | jq 'length')" -eq 0 ]; do
+      cur="${pending[0]}"; pending=("${pending[@]:1}")
+      case "$seen" in *" $cur "*) continue ;; esac
+      seen="$seen$cur "
+      depfile="$repodir/bedrock/$cur.pkg"
+      [ -f "$depfile" ] || continue
+      depids="$(_pkg_version_ids_from_file "$depfile")"
+      if [ -n "$depids" ]; then
+        verlist="$(printf '%s\n' "$depids" | jq -R . | jq -s 'map(select(. != "*")) | sort_by(if test("^-?[0-9]+$") then tonumber else . end)')"
+        [ "$(printf '%s' "$verlist" | jq 'length')" -gt 0 ] && continue
       fi
+      dprefix="$(_pkg_source_prefix "$depfile")"
       if [ -n "$dprefix" ]; then
         verlist="$(jq -r --arg p "$dprefix" '[keys[] | select(startswith($p + ":")) | sub("^" + $p + ":"; "")] | sort_by(if test("^-?[0-9]+$") then tonumber else . end)' "$sources_json" 2>/dev/null || printf '[]')"
-        if [ "$(printf '%s' "$verlist" | jq 'length')" -gt 0 ]; then
-          _subst_star "$star" "$verlist" && continue
-        fi
+        [ "$(printf '%s' "$verlist" | jq 'length')" -gt 0 ] && continue
       fi
+      next="$(_pkg_dep_with_version "$depfile")"
+      [ -n "$next" ] && pending+=("$next")
+    done
+    if [ "$(printf '%s' "$verlist" | jq 'length')" -gt 0 ]; then
+      _subst_star "$star" "$verlist" && continue
     fi
     if [ "$pass" = 3 ]; then
       printf '%s: cannot expand id="*" (no sources or dependencies reference $version)\n' "$pkgname" >&2
@@ -928,11 +962,15 @@ _plan_to_json(){
   fi
   # source health: unpinned hashes, sources with no URL at all (retired GSIs),
   # and optional grabs (a plan that silently loses files when the source lacks them)
-  local unpinned=0 nourl=0 noptional=0 g srcname ssha surl srepo_name nopts=""
+  local unpinned=0 nourl=0 noptional=0 ndata=0 nsys=0 g srcname ssha surl srepo_name nopts=""
   for n in "${R_ORDER[@]}"; do
     srepo_name="$(jq -r .repo <<< "${R_META[$n]}")"
     while IFS= read -r g; do
       [ -n "$g" ] || continue
+      case "$(printf '%s' "$g" | jq -r '.install_mode // ""')" in
+        oneshot|lazily_tracked) ndata=$((ndata + 1)) ;;
+        *) nsys=$((nsys + 1)) ;;
+      esac
       srcname="$(printf '%s' "$g" | jq -r '.source | if type == "string" then . else "" end')"
       if [ -n "$srcname" ]; then
         ssha="$(jq -r --arg s "$srcname" '.[$s].sha256 // ""' "$BEDROCK_REPOS_DIR/$srepo_name/sources.json" 2>/dev/null || printf '')"
@@ -965,6 +1003,11 @@ _plan_to_json(){
       shown="$(_first_words "$nopts" 8) and $((npkgs - 8)) more"
     fi
     notes="$(jq -c --arg n "$noptional" --arg p "$shown" '. + [$n + " grab(s) are optional (" + $p + "): if the source lacks them the build skips them, so the image can be missing files this plan claims to provide — build warns when a whole package ends up empty."]' <<< "$notes")"
+  fi
+  if [ "$ndata" -gt 0 ] && [ "$nsys" = 0 ]; then
+    notes="$(jq -c --arg n "$ndata" '. + ["app-only plan (" + $n + " /data app grab(s)): when a device is reachable, build installs them live and skips composing system.img entirely — apps never need one."]' <<< "$notes")"
+  elif [ "$ndata" -gt 0 ]; then
+    notes="$(jq -c --arg n "$ndata" '. + ["mixed plan: the " + $n + " /data app grab(s) are live-installed onto the device first, then the system.img is composed."]' <<< "$notes")"
   fi
   jq -n --arg fw "${R_FW:-none}" --argjson packages "$out" --argjson notes "$notes" --argjson warnings "$warnings" \
     '{schema: 1, android_version: $fw, packages: $packages, notes: $notes, warnings: $warnings}' \
@@ -1520,6 +1563,136 @@ _source_sha_check(){ # SHA KIND -> dies unless allowed
   warn "proceeding with UNPINNED source"
 }
 
+# ------------------------------------------------------------- native fetching
+# APKs and direct single-file replacements from fetchable URLs are handled by
+# bedrock itself: download (cache keyed by sha256), verify the hash, place the
+# file. No grabber involved — grabbers exist only for sources that need
+# pre-processing (a GSI zip, a git archive) or custom logic.
+_bedrock_fetch(){ # KIND URL SHA OUTDIR DEST IS_APK
+  local kind="$1" url="$2" sha="$3" outdir="$4" dest="$5" apkp="${6:-0}"
+  _source_sha_check "$sha" "$kind"
+  local cache_key="$sha"
+  [ -n "$cache_key" ] || cache_key="unpinned-$(printf '%s' "$url" | sha256sum | awk '{print $1}' | cut -c1-16)"
+  local cache_dir="$BEDROCK_CACHE/files/$cache_key"
+  local cached="$cache_dir/file"
+  mkdir -p "$cache_dir" "$outdir" "$BEDROCK_CACHE/parts"
+  if [ -f "$cached" ]; then
+    info "cached download reused: $cache_dir"
+  else
+    local tmp="$BEDROCK_CACHE/parts/dl.$$.bin" got
+    say "  downloading ($kind): $url"
+    curl -fL --retry 3 --retry-delay 3 -o "$tmp" "$url" || { rm -f "$tmp"; die "download failed: $url"; }
+    got="$(sha256sum "$tmp" | awk '{print $1}')"
+    if [ -n "$sha" ] && [ "$got" != "$sha" ]; then
+      rm -f "$tmp"; die "sha256 mismatch for $url: expected $sha, got $got"
+    fi
+    if [ "$apkp" = 1 ] && [ "$(head -c2 "$tmp" | od -An -c | tr -d ' \n')" != "PK" ]; then
+      rm -f "$tmp"; die "downloaded file is not an APK (zip): $url"
+    fi
+    printf '%s\n' "$got" > "$cache_dir/download.sha256"
+    mv -f "$tmp" "$cached"
+  fi
+  mkdir -p "$(dirname "$outdir$dest")"
+  cp -f "$cached" "$outdir$dest"
+  chmod 0644 "$outdir$dest"
+}
+
+# -------------------------------------------------------------- live /data apps
+# /data apps (oneshot / lazily_tracked) never need a new system.img. When a
+# device is reachable they are installed straight onto /data — `pm install` on
+# the device itself, `adb install` from a PC. An app-only plan therefore skips
+# image composition entirely; a mixed plan live-installs first and composes
+# the image afterwards. Rows left in the manifest failed and are retried by
+# the flasher after the next image build + flash.
+#
+# "System unchanged" is decided by a content signature: every build seeds
+# /system/etc/bedrock/sys-signature (a hash over the plan's system-side
+# packages). When the plan's signature equals the running image's, the system
+# side is identical — apps update live and no image is composed.
+_plan_sys_signature(){ # PLAN.JSON -> sha256 over the system-side packages
+  jq -r '[.packages[]
+    | select((.grabs | length) > 0)
+    | select([.grabs[] | ((.install_mode // "") | select(. != "oneshot" and . != "lazily_tracked"))] | length > 0)
+    | .name + "@" + .version] | sort | join(" ")' "$1" \
+    | sha256sum | awk '{print $1}'
+}
+
+_image_sys_signature(){ # -> the running image's system signature, or ""
+  local sigfile="/system/etc/bedrock/sys-signature"
+  if [ "$_on_device" = 1 ]; then
+    [ -f "$sigfile" ] || return 0
+    cat "$sigfile"
+  else
+    command -v adb >/dev/null 2>&1 || return 0
+    adb shell cat "$sigfile" 2>/dev/null | tr -d '\r'
+  fi
+}
+
+_live_install_apps(){ # MANIFEST.JSONL -> prints the installed rows as a JSON array
+  local manifest="$1" row apkpath pkgmode pkgid pkgname pkgver live_ok
+  local -a kept=() installed_rows=()
+  local installed=0 failed=0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    pkgname="$(printf '%s' "$row" | jq -r '.package // ""')"
+    pkgver="$(printf '%s' "$row" | jq -r '.version // ""')"
+    pkgmode="$(printf '%s' "$row" | jq -r '.install_mode // ""')"
+    pkgid="$(printf '%s' "$row" | jq -r '.package_id // ""')"
+    apkpath="$(printf '%s' "$row" | jq -r '.file // ""')"
+    if [ ! -f "$apkpath" ]; then
+      kept+=("$row"); warn "live install: APK missing for $pkgid ($apkpath); left in the manifest"
+      continue
+    fi
+    if [ "$_on_device" = 1 ]; then
+      pm install -r "$apkpath" >/dev/null 2>&1 && live_ok=1 || live_ok=0
+    else
+      adb install -r "$apkpath" >/dev/null 2>&1 && live_ok=1 || live_ok=0
+    fi
+    if [ "$live_ok" = 1 ]; then
+      installed=$((installed + 1)); installed_rows+=("$row")
+      say "  live-installed onto /data: $pkgid ($pkgname@$pkgver, $pkgmode)"
+    else
+      failed=$((failed + 1)); kept+=("$row")
+      warn "live install failed for $pkgid — left in the manifest (an image build + flash will retry it)"
+    fi
+  done < <(jq -c '.' "$manifest" 2>/dev/null)
+  if [ "${#kept[@]}" -gt 0 ]; then printf '%s\n' "${kept[@]}" > "$manifest"; else : > "$manifest"; fi
+  [ "$failed" -gt 0 ] && warn "$failed live install(s) failed"
+  local out="[]"
+  [ "${#installed_rows[@]}" -gt 0 ] && out="$(printf '%s\n' "${installed_rows[@]}" | jq -s '.')"
+  printf '%s' "$out"
+  return 0
+}
+
+# merge installed rows into the on-device tracking db (best effort)
+_db_record_live_apps(){ # ROWS-JSON
+  [ "$1" != "[]" ] || return 0
+  local db="/data/bedrock/db/data-apps.json"
+  if [ "$_on_device" = 1 ]; then
+    mkdir -p "$(dirname "$db")" 2>/dev/null || true
+    local merged="$1"
+    if [ -f "$db" ]; then
+      merged="$(jq -c --argjson new "$1" '. + $new | unique_by(.package_id)' "$db" 2>/dev/null || printf '%s' "$1")"
+    fi
+    printf '%s\n' "$merged" > "$db" && return 0
+    warn "could not update $db"
+  else
+    command -v adb >/dev/null 2>&1 || return 0
+    local localdb="$BEDROCK_TMP/data-apps.json"
+    adb shell cat /data/bedrock/db/data-apps.json 2>/dev/null | tr -d '\r' > "$localdb" || printf '[]\n' > "$localdb"
+    json_valid "$(cat "$localdb")" || printf '[]\n' > "$localdb"
+    jq -c --argjson new "$1" '. + $new | unique_by(.package_id)' "$localdb" > "$localdb.new" 2>/dev/null \
+      && mv -f "$localdb.new" "$localdb" \
+      || printf '%s\n' "$1" > "$localdb"
+    if adb push "$localdb" /data/bedrock/db/data-apps.json >/dev/null 2>&1; then
+      rm -f "$localdb"; return 0
+    fi
+    rm -f "$localdb"
+    warn "could not update /data/bedrock/db/data-apps.json (needs adb root)"
+  fi
+  return 0
+}
+
 cmd_build(){
   local outfile="" keep_cache=0 fmt="auto" sparse=0 mode
   while [ $# -gt 0 ]; do
@@ -1529,6 +1702,7 @@ cmd_build(){
       --format) fmt="${2:?}"; shift 2 ;;
       --sparse) sparse=1; shift ;;
       --allow-unpinned) _ALLOW_UNPINNED=1; shift ;;
+      --no-live-apks) BEDROCK_NO_LIVE_APKS=1; shift ;;
       *) die "unknown build option: $1" ;;
     esac
   done
@@ -1545,7 +1719,7 @@ cmd_build(){
   _resolve_roots "${roots[@]}"
   _plan_to_json
 
-  local TS S TREE DIV DATAAPPS
+  local TS S TREE DIV DATAAPPS SYS_PRODUCED=0 LIVE_ONLY=0 live_rows='[]'
   TS="$(date +%Y%m%d-%H%M%S)"
   S="$BEDROCK_STAGING/build-$TS"
   TREE="$S/tree"; DIV="$S/diverted"; DATAAPPS="$S/data-apps"
@@ -1561,6 +1735,12 @@ cmd_build(){
   local HOST_ROOT HOST_FW
   HOST_ROOT="$(_host_system_root)"
   HOST_FW="$(_host_framework "$HOST_ROOT")"
+
+  # live /data app installs need a device: on-device itself, or adb from a PC
+  local _device_reachable=0
+  if [ "$_on_device" = 1 ] || { command -v adb >/dev/null 2>&1 && adb get-state >/dev/null 2>&1; }; then
+    _device_reachable=1
+  fi
 
   # ---- grab phase
   local npkg n grab pkgname pkgver pkgrepo grabsrc srckind srcurl srcsha grabber_name gpath
@@ -1628,24 +1808,36 @@ cmd_build(){
       if [ "$host_done" = 0 ]; then
         grabber_name="$(jq -r '.grabber // ""' "$n")"
         [ -n "$grabber_name" ] || grabber_name="$(jq -r ".grabber // \"$srckind\"" <<< "$grabsrc")"
-        gpath="$(_locate_grabber "$grabber_name" "$BEDROCK_REPOS_DIR/$pkgrepo")"
-        local gargs
-        gargs="$(jq -c '.args // {}' "$n")"
-        say "  grab $pkgname@$pkgver [$grabber_name/$gtype] $gfrom -> $gto"
-        SOURCE_KIND="$srckind" \
-        SOURCE_URL="$srcurl" \
-        SOURCE_SHA256="$srcsha" \
-        SOURCE_REF="$(jq -r '.ref // ""' <<< "$grabsrc")" \
-        GRAB_FROM="$gfrom" \
-        GRAB_TO="$EFTO" \
-        GRAB_MODE="$gmode" \
-        GRAB_INCLUDE="$ginc" \
-        GRAB_EXCLUDE="$gexc" \
-        GRAB_ARGS="$gargs" \
-        ANDROID_VERSION="$pkgver" \
-        OUT="$OUTDIR" \
-        CACHE="$BEDROCK_CACHE" \
-        bash "$gpath" || die "grabber failed for $pkgname@$pkgver ($gfrom)"
+        case "$grabber_name" in
+          ""|apk|file|url|native)
+            # No preprocessing needed: bedrock fetches the URL itself. A
+            # grabber named apk/file is honoured as a legacy alias of this
+            # native path, so older third-party repos keep working.
+            say "  grab $pkgname@$pkgver [native/$gtype] $gfrom -> $gto"
+            _bedrock_fetch "$srckind" "$srcurl" "$srcsha" "$OUTDIR" "$EFTO" \
+              "$([ "$srckind" = apk ] && printf 1 || printf 0)"
+            ;;
+          *)
+            gpath="$(_locate_grabber "$grabber_name" "$BEDROCK_REPOS_DIR/$pkgrepo")"
+            local gargs
+            gargs="$(jq -c '.args // {}' "$n")"
+            say "  grab $pkgname@$pkgver [$grabber_name/$gtype] $gfrom -> $gto"
+            SOURCE_KIND="$srckind" \
+            SOURCE_URL="$srcurl" \
+            SOURCE_SHA256="$srcsha" \
+            SOURCE_REF="$(jq -r '.ref // ""' <<< "$grabsrc")" \
+            GRAB_FROM="$gfrom" \
+            GRAB_TO="$EFTO" \
+            GRAB_MODE="$gmode" \
+            GRAB_INCLUDE="$ginc" \
+            GRAB_EXCLUDE="$gexc" \
+            GRAB_ARGS="$gargs" \
+            ANDROID_VERSION="$pkgver" \
+            OUT="$OUTDIR" \
+            CACHE="$BEDROCK_CACHE" \
+            bash "$gpath" || die "grabber failed for $pkgname@$pkgver ($gfrom)"
+            ;;
+        esac
       fi
 
       # output must exist unless optional and nothing matched
@@ -1653,6 +1845,7 @@ cmd_build(){
       # $DIV first and moved to data-apps/ afterwards)
       if [ -e "$OUTDIR$EFTO" ]; then
         pkg_produced=1
+        [ "$diverted" = 1 ] || SYS_PRODUCED=1
       elif [ "$gopt" != "true" ]; then
         die "grab produced no output: $gfrom -> $gto"
       fi
@@ -1666,7 +1859,7 @@ cmd_build(){
         apkfile="$(find "$DATAAPPS/$pkgname/$(basename "$EFTO")" -name '*.apk' | head -n1)"
         [ -n "$apkfile" ] || apkfile="$DATAAPPS/$pkgname/$(basename "$EFTO")"
         if [ "$gopt" != "true" ] || [ -e "$DATAAPPS/$pkgname/$(basename "$EFTO")" ]; then
-          jq -n --arg p "$pkgname" --arg v "$pkgver" --arg f "$apkfile" \
+          jq -cn --arg p "$pkgname" --arg v "$pkgver" --arg f "$apkfile" \
              --arg m "$ginstall" --arg id "$gpid" \
              '{package: $p, version: $v, file: $f, install_mode: $m, package_id: $id}' \
              >> "$DATAAPPS/manifest.jsonl"
@@ -1688,12 +1881,55 @@ cmd_build(){
     note "no GMS provider selected (google/microg) — building without it, as chosen"
   fi
 
+  # ---- live APK updates (apps never need a new system.img)
+  # When a device is reachable, /data apps are installed straight onto the
+  # device. An app-only plan skips image composition entirely, and a plan whose
+  # system side matches the running image (signature equality) likewise needs
+  # no image. A real system change live-installs the apps FIRST, then composes
+  # the image (--no-live-apks forces the image-only path; without a device
+  # everything behaves as before).
+  local plan_sys_sig img_sig
+  plan_sys_sig="$(_plan_sys_signature "$BEDROCK_TMP/plan.json")"
+  img_sig="$(_image_sys_signature)"
+  if [ "${BEDROCK_NO_LIVE_APKS:-0}" != "1" ] && [ "$_device_reachable" = 1 ]; then
+    if [ -s "$DATAAPPS/manifest.jsonl" ]; then
+      if [ "$SYS_PRODUCED" = 0 ]; then
+        say "app-only plan: installing APK(s) live onto /data — no system.img needed"
+        live_rows="$(_live_install_apps "$DATAAPPS/manifest.jsonl")"
+        _db_record_live_apps "$live_rows"
+        LIVE_ONLY=1
+      elif [ -n "$img_sig" ] && [ "$img_sig" = "$plan_sys_sig" ]; then
+        say "system unchanged (plan matches the running image): installing APK(s) live, no system.img needed"
+        live_rows="$(_live_install_apps "$DATAAPPS/manifest.jsonl")"
+        _db_record_live_apps "$live_rows"
+        LIVE_ONLY=1
+      else
+        say "mixed plan: live-installing APK(s) onto /data first, then composing the image"
+        live_rows="$(_live_install_apps "$DATAAPPS/manifest.jsonl")"
+        _db_record_live_apps "$live_rows"
+      fi
+    elif [ -n "$img_sig" ] && [ "$img_sig" = "$plan_sys_sig" ]; then
+      say "plan matches the running image — nothing to update (no /data apps, no system changes)"
+      history_append noop "$(jq -n --arg id "$TS" '{what: $id}')"
+      _cache_drop_new "$keys_before" "$keep_cache"
+      _LAST_IMAGE=""
+      return 0
+    fi
+  fi
+  if [ "$LIVE_ONLY" = 1 ]; then
+    history_append live-update "$(jq -n --arg id "$TS" --argjson apps "$live_rows" '{what: $id, apps: $apps}')"
+    _cache_drop_new "$keys_before" "$keep_cache"
+    _LAST_IMAGE=""
+    say "live app update complete — no system.img composed (apps do not need one)"
+    return 0
+  fi
+
   # ---- labeling + fs_config
   local fsconfig="$S/fs_config"
   _label_and_fsconfig "$TREE" "$fsconfig"
 
   # ---- seed on-device bedrock state into the image
-  _seed_image_state "$TREE"
+  _seed_image_state "$TREE" "$plan_sys_sig"
 
   # ---- assemble the image
   local img="$S/system.img" ctx
@@ -1734,21 +1970,25 @@ cmd_build(){
     --argjson plan "$(jq -c '.' "$BEDROCK_TMP/plan.json")" --arg fw "${R_FW:-none}" \
     '{what: $id, image: $img, image_sha256: $sha, android_version: $fw, plan: $plan}')"
 
-  # ---- cache lifecycle: by default a GSI downloaded for this build is removed
-  # after the build; --cache keeps it for the next build. Already-cached GSIs
-  # were reused above and are NOT removed unless they are new.
-  local keys_after newkey
+  # ---- cache lifecycle: by default sources downloaded during this build are
+  # removed after it; --cache keeps them for the next build. Entries that were
+  # cached before the build are never touched.
+  _cache_drop_new "$keys_before" "$keep_cache"
+  return 0
+}
+
+_cache_drop_new(){ # KEYS_BEFORE KEEP_FLAG
+  local keys_before="$1" keep_cache="$2" keys_after newkey
   keys_after="$(ls "$BEDROCK_CACHE/files" 2>/dev/null | sort | tr '\n' ' ')"
   if [ "$keep_cache" = 0 ]; then
     for newkey in $keys_after; do
       case " $keys_before " in *" $newkey "*) continue ;; esac
       rm -rf "$BEDROCK_CACHE/files/$newkey"
-      info "removed downloaded GSI cache entry: $newkey (use --cache to keep)"
+      info "removed downloaded source cache entry: $newkey (use --cache to keep)"
     done
   else
     info "cache kept (--cache)"
   fi
-  return 0
 }
 
 # ------------------------------------------------- labeling + fs_config dump
@@ -1825,11 +2065,12 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
   fi
 }
 
-_seed_image_state(){ # TREE — writes /system/etc/bedrock/{world,repos.toml,grabbers}
-  local tree="$1" rname rurl
+_seed_image_state(){ # TREE SYS_SIGNATURE — writes /system/etc/bedrock/{world,sys-signature,repos.toml,grabbers}
+  local tree="$1" syssig="${2:-}" rname rurl
   local d="$tree/system/etc/bedrock"
   mkdir -p "$d/grabbers"
   cp -f "$BEDROCK_WORLD" "$d/world"
+  printf '%s\n' "$syssig" > "$d/sys-signature"
   {
     printf '# bedrock on-device state: repos seeded by the build\n'
     while IFS=$'\t' read -r rname rurl; do
@@ -2121,7 +2362,11 @@ cmd_apply(){
   done
   say "apply: build"
   cmd_build "${args[@]}"
-  local img="${_LAST_IMAGE:?build produced no image}"
+  local img="${_LAST_IMAGE:-}"
+  if [ -z "$img" ]; then
+    say "apply: live app update applied — nothing to flash"
+    return 0
+  fi
   say "apply: verify"
   cmd_verify "$img"
   if [ "$noflash" = 1 ]; then
@@ -2371,7 +2616,9 @@ bedrock — compose Android system images from packages. See README.md.
   pin PKG[@VER] / unpin PKG
   plan [--json]           dry-run: what build would do (warnings live here)
   build [-o FILE] [--cache] [--format ext4|erofs|auto] [--sparse] [--allow-unpinned]
-                          compose system.img from the plan (raw image by default)
+        [--no-live-apks]   compose system.img from the plan (raw image by default);
+                           /data apps are installed live when a device is reachable
+                           (an app-only plan needs no image at all)
   verify FILE             bootability checks (SELinux labels, fs_config, layout)
   diff A.img B.img        file-level image diff
   flash FILE [--dry-run] [--slot a|b|other] [--recovery] [--force]

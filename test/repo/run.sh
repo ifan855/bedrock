@@ -37,6 +37,14 @@ if jq -e '.[] | select(.name == "google") | .versions | (has("8") and has("18"))
   pass 'google metapackage expanded via dependency $version'
 else fail 'google metapackage expansion'; fi
 
+if jq -e '.[] | select(.name == "microg") | .versions | (has("8") and has("18"))' "$PJ" >/dev/null 2>&1; then
+  pass 'microg expanded through the android dependency chain (metapackage hop)'
+else fail 'microg id="*" expansion'; fi
+
+if jq -e '.[] | select(.name == "microg") | .versions["18"].compat.framework_min == 10' "$PJ" >/dev/null 2>&1; then
+  pass "microg versions keep compat framework_min=10 (needs Android 10+)"
+else fail "microg compat window"; fi
+
 if jq -e '.[] | select(.name == "microg") | .versions["18"].grabs[0].source.sha256 | length == 64' "$PJ" >/dev/null 2>&1; then
   pass "microg APK sources are hash-pinned"
 else fail "microg sha256 pinning"; fi
@@ -87,4 +95,4 @@ if "$B" doctor --json >/dev/null 2>&1; then :; fi
 
 rm -rf "$TMPHOME"
 echo
-if [ "$FAIL" = 0 ]; then echo "test/schema: ALL PASS"; else echo "test/schema: FAILURES"; exit 1; fi
+if [ "$FAIL" = 0 ]; then echo "test/repo: ALL PASS"; else echo "test/repo: FAILURES"; exit 1; fi

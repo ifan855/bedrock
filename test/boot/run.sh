@@ -2,7 +2,7 @@
 # Boot tests: compose images for the supported Android versions and boot them
 # in Cuttlefish, checking that the device reaches boot_completed and adb works.
 # These are the important tests (README): a package that validates against the
-# schema and produces a well-formed image can still fail to boot.
+# self-test and produces a well-formed image can still fail to boot.
 #
 # Requires a host with cuttlefish (cvd / launch_cvd) and the tools bedrock
 # needs to build images. Skips when cuttlefish is absent. NOTE: experimental —

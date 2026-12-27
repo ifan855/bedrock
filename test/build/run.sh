@@ -66,6 +66,11 @@ printf 'apex stub\n' > "$FS/apex/com.android.runtime.apex"
 chmod 0755 "$FS/bin/init" "$FS/bin/sh"
 chmod 0644 "$FS/build.prop" "$FS/init.rc"
 
+# a plain file fetched NATIVELY (inline file:// source, pinned sha256): no
+# grabber involved — bedrock downloads, verifies and places it itself
+printf 'drop-in stub\n' > "$WORK/drop-in.conf"
+DROP_SHA="$(sha256sum "$WORK/drop-in.conf" | awk '{print $1}')"
+
 LABEL="u:object_r:system_file:s0"
 setfattr -n security.selinux -v "$LABEL" "$FS/bin/init" 2>/dev/null || true
 
@@ -224,6 +229,27 @@ to        = "framework.jar"
 type      = "apk"
 EOF
 
+# native: an inline { kind = "file" } source is fetched by bedrock itself —
+# download (cache keyed by sha256), verify the hash, place the file. A grabber
+# exists only for sources that need pre-processing (GSI zips, git archives).
+cat > "$REPO/bedrock/native.pkg" <<EOF
+schema = 1
+
+[package]
+name        = "native"
+description = "fixture: a direct file replacement fetched natively"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "*"
+depends = ["base@\$version"]
+
+[[version.grab]]
+source = { kind = "file", url = "file://$WORK/drop-in.conf", sha256 = "$DROP_SHA" }
+to     = "/system/etc/drop-in.conf"
+type   = "file"
+EOF
+
 export BEDROCK_HOME="$WORK/home"
 export BEDROCK_ALLOW_UNPINNED=0
 
@@ -239,8 +265,8 @@ if bash "$BEDROCK" repo sync fixture >"$WORK/sync.log" 2>&1; then
 else
   fail "repo sync"; sed 's/^/    /' "$WORK/sync.log"
 fi
-if grep -q "parsed 3 packages" "$WORK/sync.log"; then
-  pass "3 packages parsed"
+if grep -q "parsed 4 packages" "$WORK/sync.log"; then
+  pass "4 packages parsed"
 else
   fail "unexpected package count"; sed 's/^/    /' "$WORK/sync.log"
 fi
@@ -265,14 +291,14 @@ else
 fi
 
 echo "-- install + plan"
-if bash "$BEDROCK" install base@18 ui@18 dataapp@18 >"$WORK/install.log" 2>&1; then
-  pass "installed base@18 ui@18 dataapp@18"
+if bash "$BEDROCK" install base@18 ui@18 dataapp@18 native@18 >"$WORK/install.log" 2>&1; then
+  pass "installed base@18 ui@18 dataapp@18 native@18"
 else
   fail "install"; sed 's/^/    /' "$WORK/install.log"
 fi
 if bash "$BEDROCK" plan --json >"$WORK/plan.json" 2>"$WORK/plan.log"; then
-  if [ "$(jq '.packages | length' "$WORK/plan.json")" = 3 ]; then
-    pass "plan resolves 3 packages"
+  if [ "$(jq '.packages | length' "$WORK/plan.json")" = 4 ]; then
+    pass "plan resolves 4 packages"
   else
     fail "plan package count: $(jq -c '[.packages[].name]' "$WORK/plan.json")"
   fi
@@ -296,24 +322,40 @@ if grep -q "contributed no files" "$WORK/build.log"; then
 fi
 
 MNT="$WORK/mnt"
+# Inspect the image: fuse2fs when FUSE is available, debugfs rdump otherwise
+# (same fallback the grabber uses; labels are lost, content checks are not).
+mounted=0
 mkdir -p "$MNT"
-if fusermount3 --version >/dev/null 2>&1 || command -v fusermount >/dev/null 2>&1; then :; fi
-if fuse2fs -o ro "$IMG" "$MNT" 2>/dev/null; then
+if fuse2fs -o ro "$IMG" "$MNT" 2>/dev/null && [ -n "$(ls -A "$MNT" 2>/dev/null)" ]; then
+  mounted=1
+else
+  (fusermount3 -u "$MNT" 2>/dev/null || fusermount -u "$MNT" 2>/dev/null || umount "$MNT" 2>/dev/null) || true
+fi
+if [ "$mounted" = 0 ] && command -v debugfs >/dev/null 2>&1; then
+  rm -rf "$MNT"; mkdir -p "$MNT"
+  if debugfs -R "rdump / $MNT" "$IMG" >/dev/null 2>&1; then mounted=1; fi
+fi
+if [ "$mounted" = 1 ]; then
   # image root is the content of /system: build.prop sits at the root
-  for f in build.prop init.rc bin/init etc/hosts fonts/Roboto-Regular.ttf \
+  for f in build.prop init.rc bin/init etc/hosts etc/drop-in.conf fonts/Roboto-Regular.ttf \
            system_ext/priv-app/SystemUI/SystemUI.apk \
            priv-app/Settings/Settings.apk framework/framework.jar; do
     if [ -e "$MNT/$f" ]; then pass "image contains $f"; else fail "image is missing $f"; fi
   done
+  if [ "$(cat "$MNT/etc/drop-in.conf" 2>/dev/null)" = "drop-in stub" ]; then
+    pass "natively fetched file has the right content"
+  else
+    fail "natively fetched file content mismatch"
+  fi
   if [ -e "$MNT/xbin" ]; then fail "optional grab created /xbin out of nothing"; else pass "optional grab skipped cleanly"; fi
   if [ ! -e "$MNT/system/bin/init" ]; then
     pass "no stray /system level inside the image root"
   else
     fail "grabs landed under a /system directory inside the image"
   fi
-  fusermount3 -u "$MNT" 2>/dev/null || fusermount -u "$MNT" 2>/dev/null || umount "$MNT" 2>/dev/null || true
+  (fusermount3 -u "$MNT" 2>/dev/null || fusermount -u "$MNT" 2>/dev/null || umount "$MNT" 2>/dev/null) || true
 else
-  fail "cannot mount the built image"
+  fail "cannot inspect the built image (need fuse2fs or debugfs)"
 fi
 
 echo "-- data-apps diversion"
@@ -358,8 +400,8 @@ fi
 echo "-- metadata"
 META="$IMG.bedrock-meta.json"
 if [ -f "$META" ]; then
-  if [ "$(jq '.plan.packages | length' "$META")" = 3 ]; then
-    pass "meta records the 3-package plan"
+  if [ "$(jq '.plan.packages | length' "$META")" = 4 ]; then
+    pass "meta records the 4-package plan"
   else
     fail "meta plan: $(jq -c '[.plan.packages[].name]' "$META")"
   fi
@@ -372,13 +414,34 @@ else
   fail "no build metadata written"
 fi
 
+echo "-- native fetch: a wrong pinned sha256 is refused"
+sed "s/$DROP_SHA/deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef/" "$REPO/bedrock/native.pkg" \
+  | sed 's/name        = "native"/name        = "native-bad"/' > "$REPO/bedrock/native-bad.pkg"
+if bash "$BEDROCK" repo sync fixture >"$WORK/sync-bad.log" 2>&1 \
+   && bash "$BEDROCK" install native-bad@18 >"$WORK/install-bad.log" 2>&1; then :; fi
+if bash "$BEDROCK" build >"$WORK/build-bad.log" 2>&1; then
+  fail "build with a wrong pinned sha256 succeeded"
+else
+  if grep -q "sha256 mismatch" "$WORK/build-bad.log"; then
+    pass "wrong pinned sha256 refused"
+  else
+    fail "build failed for the wrong reason"; sed 's/^/    /' "$WORK/build-bad.log"
+  fi
+fi
+rm -f "$REPO/bedrock/native-bad.pkg"
+bash "$BEDROCK" repo sync fixture >"$WORK/sync3.log" 2>&1 || true
+
 echo "-- verify"
 if bash "$BEDROCK" verify "$IMG" >"$WORK/verify.log" 2>&1; then
   pass "verify OK"
 else
+  # Without FUSE (/dev/fuse) verify cannot mount the image at all; the content
+  # checks above already ran over the debugfs fallback, so tolerate exactly that.
+  if grep -q "could not mount" "$WORK/verify.log"; then
+    pass "verify skipped (no FUSE in this environment; image inspected via debugfs)"
   # Without CAP_SYS_ADMIN the staging tree cannot carry security.selinux, so a
   # non-root run must fail for that reason and no other.
-  if grep -q "lack a security.selinux label" "$WORK/verify.log"; then
+  elif grep -q "lack a security.selinux label" "$WORK/verify.log"; then
     pass "verify failed only on labeling (unprivileged run)"
     if grep -Eq "build.prop missing|init.rc missing|/bin/init missing|missing from the image root" "$WORK/verify.log"; then
       fail "verify found a real layout problem: $(grep -E 'build.prop|init.rc|bin/init|missing from' "$WORK/verify.log" | head -n3)"

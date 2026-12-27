@@ -60,8 +60,7 @@ Because base content comes from a GSI, versions 8 through 18 are all supported f
 - **Not a full ROM builder.** bedrock produces system.img only. Kernel, boot, vendor, odm, firmware, device trees, and vbmeta are out of scope — you supply those, or your device already has them.
 - **Not a source-free way to patch AOSP.** You can swap, add, remove, and recombine what a GSI ships. You cannot change framework code. If you need to modify AOSP behavior, build from source.
 - **Not for non-Treble devices.** GSI-based boot requires Project Treble. bedrock assumes a Treble-compliant device, full stop. There is no compatibility shim for pre-Treble hardware.
-- **Not a package manager for running systems in the traditional sense.** bedrock composes images. It can run on-device and stage updates, but it never installs into a live /system. (See [On-device bedrock](#on-device-bedrock).)
-- **Not an app store.** It installs system packages into an image, not user apps into /data.
+- **Not a package manager for running systems in the traditional sense.** bedrock composes images and never writes into a live /system. It can run on-device and stage updates; app-only updates are installed straight onto /data without an image. (See [On-device bedrock](#on-device-bedrock).)
 
 ## How it works
 
@@ -154,6 +153,8 @@ bedrock install aosp-webview@18
 bedrock apply               # plan → build → verify → flash, one step
 ```
 
+On-device (or with a device attached over adb), app packages install straight onto /data — an app-only plan never composes a system.img at all.
+
 ### The full experience: Google apps
 
 The default repo ships a complete Google family grabbed from Google's GMS-flavored GSI — Play Services (`google-gmscore`), the **Play Store** (`google-vending`), Calendar, Contacts with the account sync adapter, the Google text-to-speech engine, and the GMS extension services Play Services needs. One metapackage pulls it all in:
@@ -229,7 +230,7 @@ None of these commands build or write an image. They edit `~/.bedrock/world` (or
 | Command | What it does |
 | --- | --- |
 | `bedrock plan [--json]` | Dry-run. Print what build would produce: packages installed, upgraded, removed, and any warnings. This is the honesty surface — minSdk conflicts, framework API mismatches, data-loss predictions, and size estimates all appear here. |
-| `bedrock build [-o FILE]` | Compose a system.img from the plan. Default output is `$BEDROCK_HOME/staging/system.img`. |
+| `bedrock build [-o FILE] [--cache] [--format ext4|erofs|auto] [--sparse] [--allow-unpinned] [--no-live-apks]` | Compose a system.img from the plan. Default output is `$BEDROCK_HOME/staging/system.img`. /data apps are installed live when a device is reachable: an app-only plan needs no image at all, and a mixed plan live-installs first. `--no-live-apks` forces the image-only path. |
 | `bedrock verify FILE` | Check an image for bootability: SELinux labels, fs_config, layout. |
 | `bedrock diff A.img B.img` | Show what differs between two images — file additions, removals, and changes. |
 
@@ -333,7 +334,7 @@ mode   = "tree"
 
 **`[[version.grab]]`** — one per file, directory, or APK the version contributes. A version can have any number of grab entries.
 
-- `source` — a named source from `sources.toml` (`"gsi:18"`), or an inline table `{ kind = "apk", url = "...", sha256 = "..." }`. `$version` is substituted.
+- `source` — a named source from `sources.toml` (`"gsi:18"`), or an inline table `{ kind = "apk", url = "...", sha256 = "..." }`. APKs and single files from fetchable URLs are fetched by bedrock itself (download, sha256-verified, cached); no grabber is involved. `$version` is substituted.
 - `type` — `file` (default), `tree` (a directory), or `apk`.
 - `from` / `to` — path inside the source and path inside the image. Both are absolute (with `partition`, `to` may be relative to the container).
 - `partition` — optional: the container the grab lands in (`system`, `app`, `priv-app`, `product`, `product/app`, `product/priv-app`, `system_ext`, `system_ext/app`, `system_ext/priv-app`, `data`). bedrock derives `to` and (unless given) `from` from it, so a package does not repeat `/system/priv-app` in every grab. `data` also implies `type = "apk"` and `install_mode = "oneshot"`. Omitting it keeps explicit paths. See [Repository layout](#repository-layout) / docs/layout.md.
@@ -456,22 +457,18 @@ depends = [
 
 ### Schema
 
-The JSON Schema for package files is at `schemas/package.schema.json` in the bedrock repository. Validate with check-jsonschema:
-
-```sh
-check-jsonschema --schemafile schemas/package.schema.json bedrock/*.pkg
-```
+Package files are validated when the repo is synced: the parser refuses unknown fields where it can, every grab must resolve to a source and a destination, and unknown `partition` values are a sync error. There is no separate JSON Schema to validate against — `test/repo/run.sh` (repo sync + resolver against this repo) is the validation gate.
 
 ## Grabbers
 
-A grabber is a preprocessor for a source. It knows how to turn a URL into files on disk. bedrock ships with four:
+Grabbers are optional preprocessors. bedrock itself handles the two source shapes that need no pre-processing — APKs and single files from fetchable URLs — natively: download into the cache (keyed by sha256), verify the hash, place the file. A grabber runs only when a source needs pre-processing, or when a grab names one explicitly. bedrock ships two:
 
 | Grabber | Source kind | What it does |
 | --- | --- | --- |
 | `gsi` | `gsi` | Downloads a GSI zip, unzips it, and extracts files from the system image while preserving SELinux labels and fs_config metadata. |
 | `github` | `github` | Downloads a repository archive at a ref and extracts a path from it. Used for bedrock's own package and for third-party repos that pull from git. |
-| `apk` | `apk` | Downloads an APK from a URL and places it. |
-| `file` | `file` | Downloads a single file from a URL. |
+
+Anything else — a URL that needs decoding, an archive in an exotic format, a paid CDN — is a custom grabber. Sources of kind `apk` or `file` never invoke one; the grabber names `apk` and `file` are honoured as legacy aliases of the native path, so older third-party repos keep working.
 
 ### Writing a grabber
 
@@ -494,7 +491,7 @@ CACHE            # shared cache directory, keyed by sha256
 
 A grabber must:
 
-1. **Verify the source hash** against `SOURCE_SHA256` before using it. Fail loudly on mismatch.
+1. **Verify the source hash** against `SOURCE_SHA256` before using it. Fail loudly on mismatch. (The native path does this for apk/file sources.)
 2. **Preserve metadata.** SELinux labels (`security.selinux`) and fs_config (uid, gid, mode, capabilities) must travel with the files. Use `tar --xattrs --xattrs-include='*'` or an equivalent that does not strip them. Do not use plain `cp` — it loses labels.
 3. **Write only into `$OUT`.** Never modify `$CACHE` or anything outside `$OUT`.
 4. **Exit nonzero on any failure.** bedrock aborts the build.
@@ -531,6 +528,8 @@ install_mode = "tracked"
 
 Pin the hash for every source. GSI URLs are not permanent — Google has retired old artifacts — and a repo that pins hashes can keep working by mirroring. A repo without hashes breaks silently when a URL rots.
 
+The default repo pins the direct `dl.google.com` artifact for every GSI it ships (Android 13-18), with the sha256 Google publishes on the GSI releases page. Android 8-12 artifacts are retired upstream; those entries carry `url = ""` until a mirror is pinned.
+
 ## Install modes
 
 APK packages declare an install mode on their grab entry.
@@ -548,6 +547,16 @@ Install the APK and record it in bedrock's database. bedrock manages it: updates
 Install the APK and record it. If the app is uninstalled on-device, or if its on-disk version suddenly changes (someone sideloaded an update), bedrock drops the record and stops managing it. Use for optional apps where user choice is fine — WebView, Gapps packages.
 
 Install mode is a build-time declaration. On-device enforcement of `tracked` depends on how much control bedrock has over the running system; see [On-device bedrock](#on-device-bedrock).
+
+### Live installs
+
+`oneshot` and `lazily_tracked` APKs land on /data, and /data is writable while the system runs — so they never require an image. When a device is reachable (bedrock running on the device, or a PC with the device over adb), `bedrock build` and `bedrock apply`:
+
+- **app-only plan** — every grab is a /data app: the APKs are installed directly (`pm install` / `adb install -r`) and **no system.img is composed at all**.
+- **system unchanged** — the plan's system side matches the running image (each build seeds a content signature into the image): apps install live, no image.
+- **mixed plan** — the /data apps install live **first**, then the image is composed; the flasher skips the apps already installed.
+
+`--no-live-apks` forces the old image-only path. Without a reachable device, everything behaves as before (apps staged next to the image for the flasher).
 
 ## Upgrading and downgrading
 
@@ -626,7 +635,9 @@ This is opt-in because it adds a component and a version-skew surface. If you do
 bedrock build -o system.img
 ```
 
-`build` resolves the plan, runs each package's grabber against its source in dependency order, assembles a staging tree, and writes the image. The staging tree preserves SELinux labels and fs_config from the sources; files added by packages (third-party APKs, custom files) are labeled against the file_contexts of the android version in the plan.
+`build` resolves the plan, runs each package's source handling in dependency order, assembles a staging tree, and writes the image. APKs and single files from fetchable URLs are fetched natively (download, sha256-verified, cached); GSI and github sources run their grabbers. The staging tree preserves SELinux labels and fs_config from the sources; files added by packages (third-party APKs, custom files) are labeled against the file_contexts of the android version in the plan.
+
+Before composing anything, `build` applies the live-update rule: /data apps are installed straight onto the device when one is reachable — an app-only plan or an unchanged system side means **no system.img is prepared at all**; a mixed plan live-installs first and then composes. See [Install modes](#install-modes).
 
 The image is written in the format the target device expects — sparse ext4 or erofs — based on the device's system partition. On a PC with no device attached, build uses the format of the source GSI unless `--format` is given. `--sparse` asks for an Android sparse ext4 image (fastboot-friendly, but nothing that mounts the file — `verify`, `diff` — can read it back; the default is raw). `--allow-unpinned` builds against sources with an empty `sha256`, which is otherwise refused.
 
@@ -703,10 +714,11 @@ bedrock can run inside the image it built. This is how on-device upgrades, downg
 /system/bin/bedrock                 # thin shim (in the image)
 /system/etc/bedrock/repos.toml      # default repos seeded by the image (read-only)
 /system/etc/bedrock/world           # plan as of build time (read-only)
+/system/etc/bedrock/sys-signature   # system-content signature of this image (read-only)
 /data/bedrock/                      # state, updated by bedrock (read-write)
   ├── world                         # authoritative plan
   ├── repos/                        # synced repos
-  ├── cache/                        # downloaded GSIs and archives
+  ├── cache/                        # downloaded GSIs, archives and APKs
   ├── staging/                      # composed images awaiting flash
   └── history.json                  # builds and flashes
 ```
@@ -716,6 +728,7 @@ On first boot after flashing, if `/data/bedrock/world` does not exist, bedrock c
 ### What works on-device
 
 - **Plan editing.** `install`, `remove`, `upgrade`, `downgrade`, `pin` all work; they edit `/data/bedrock/world`.
+- **Live app updates.** /data apps (oneshot, lazily_tracked) install straight onto the running system with `pm install` — an app-only plan never composes a system.img. When the plan's system side matches the running image (see `/system/etc/bedrock/sys-signature`), apps update live and no image is built either; when the system really changes, apps install first and the image is composed after.
 - **Build.** `build` works; it composes into `/data/bedrock/staging`.
 - **Flash.** `apply` works if the flasher can write the inactive slot (A/B) or stage into recovery (A-only). This is the same flasher as on a PC.
 - **Self-update.** Works via the split layout described in [Self-update](#self-update).
@@ -770,17 +783,13 @@ bedrock/
 ├── repo.toml                       # repo metadata and signing key
 ├── grabbers/
 │   ├── gsi.sh
-│   ├── github.sh
-│   ├── apk.sh
-│   └── file.sh
-├── schemas/
-│   ├── package.schema.json
-│   ├── repo.schema.json
-│   └── sources.schema.json
+│   └── github.sh
 ├── scripts/
 │   └── bedrock.sh                  # bootstrap installer
 ├── test/
-│   ├── schema/                     # validate all .pkg files
+│   ├── repo/                       # package parsing + resolver self-test
+│   ├── grabbers/                   # grabber fixture tests
+│   ├── build/                      # end-to-end build test
 │   └── boot/                       # cuttlefish / qemu boot tests
 ├── docs/
 └── README.md
@@ -811,7 +820,7 @@ Android 10 and later may ship system_ext and product as separate partitions or f
 
 1. Create `bedrock/<name>.pkg` following the [package file format](#package-files).
 2. Add any new sources to `sources.toml` with a pinned sha256.
-3. Validate: `check-jsonschema --schemafile schemas/package.schema.json bedrock/*.pkg`.
+3. Validate: `bash test/repo/run.sh` (repo sync + resolver against this repo — the validation gate for package files).
 4. Build a test image with your package in the plan: `bedrock install <name>@<ver> && bedrock build`.
 5. Verify: `bedrock verify system.img`.
 6. Boot it in Cuttlefish or QEMU: `test/boot/run.sh system.img`.
@@ -826,11 +835,12 @@ Android 10 and later may ship system_ext and product as separate partitions or f
 
 ### Testing
 
-- `test/schema/` validates every package file against the JSON Schema.
-- `test/grabbers/` runs each grabber against a fixture and checks the output tree, xattrs, and fs_config.
+- `test/repo/` parses every package file and runs the resolver against this repo (repo add -> sync -> install -> plan, conflict cases included).
+- `test/grabbers/` runs the grabbers against a fixture and checks the output tree, xattrs, and fs_config.
+- `test/build/` composes an image from a fixture GSI end-to-end (including a natively fetched file and a refused wrong hash) and inspects it.
 - `test/boot/` composes images for every supported Android version, boots them in Cuttlefish, and checks that the device reaches `boot_completed` and that `adb shell` works.
 
-The boot tests are the important ones. A package that validates against the schema and produces a well-formed image can still fail to boot. Nothing ships without booting.
+The boot tests are the important ones. A package that passes the repo self-test and produces a well-formed image can still fail to boot. Nothing ships without booting.
 
 ## License
 

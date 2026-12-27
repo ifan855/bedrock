@@ -24,6 +24,31 @@ docs/flasher.md. Rationale: these are apps where user choice is fine (WebView,
 Gapps packages, microG); installing them on /data means the system package
 manager can uninstall them like ordinary apps.
 
+### Live installs (no image needed)
+
+/data is writable while the system runs, so these apps never *require* an
+image. When a device is reachable — bedrock running on the device itself, or a
+PC with the device attached over adb — `bedrock build` / `bedrock apply`
+install them directly (`pm install -r` on-device, `adb install -r` from a PC):
+
+- **app-only plan** (every grab is a /data app): the APKs are installed live
+  and **no system.img is composed at all**.
+- **system unchanged**: every build seeds a system-content signature into the
+  image it produces (`/system/etc/bedrock/sys-signature`, a hash over the
+  plan's system-side packages). When the current plan's signature equals the
+  running image's, only the apps changed — they install live, no image.
+- **mixed plan** (apps + a real system change): the apps install live **first**,
+  then the image is composed. Rows for apps that installed live are removed
+  from the manifest, so the flasher does not install them a second time; rows
+  for failed installs stay in the manifest and are retried by the next
+  image build + flash.
+
+`bedrock build --no-live-apks` forces the image-only path. Without a reachable
+device nothing changes: apps are staged next to the image for the flasher.
+Installed apps are recorded in `/data/bedrock/db/data-apps.json` (best effort,
+needs `adb root` from a PC) so `bedrock plan` can drop lazily_tracked entries
+the user uninstalled.
+
 - `oneshot`: installed once, not tracked. If the user removes it, bedrock does
   not know and does not reinstall it on the next image.
 - `lazily_tracked`: recorded in `/data/bedrock/db/data-apps.json`. `bedrock

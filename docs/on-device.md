@@ -10,11 +10,12 @@ downgrades and rollbacks work.
 /system/bin/bedrock-flash           # flasher (in the image)
 /system/etc/bedrock/repos.toml      # default repos seeded by the image (read-only)
 /system/etc/bedrock/world           # plan as of build time (read-only)
+/system/etc/bedrock/sys-signature   # system-content signature of this image (read-only)
 /system/etc/bedrock/grabbers/       # builtin grabbers (read-only)
 /data/bedrock/                      # state, updated by bedrock (read-write)
   ├── world                         # authoritative plan
   ├── repos.json, repos/            # synced repos
-  ├── cache/                        # downloaded GSIs and archives
+  ├── cache/                        # downloaded GSIs, archives and APKs
   ├── staging/                      # composed images awaiting flash
   ├── db/data-apps.json             # oneshot/lazily_tracked records
   └── history.json                  # builds and flashes
@@ -44,6 +45,12 @@ the payload (debugging).
 
 - plan editing: install/remove/upgrade/downgrade/pin (they edit
   `/data/bedrock/world`)
+- **live app updates**: /data apps (oneshot, lazily_tracked) install straight
+  onto the running system with `pm install -r`. An app-only plan never composes
+  a system.img; when the plan's system-content signature matches the running
+  image (`/system/etc/bedrock/sys-signature`), apps update live with no image
+  either. Only a real system change builds an image — after installing the
+  apps live first.
 - build: composes into `/data/bedrock/staging`; the **host-system fast path**
   shines here — every grab that the running system can satisfy itself is
   copied off the device's own /system, so a rebuild often needs **no GSI

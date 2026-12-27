@@ -36,9 +36,11 @@ safety-sensitive piece of bedrock; every destructive command goes through
 6. **/data phase.** After flashing, the flasher waits for `sys.boot_completed`
    and installs every `oneshot` / `lazily_tracked` APK **onto /data** with
    `adb install`. These APKs are deliberately *not* in system.img — see
-   docs/install-modes.md. It records them in `/data/bedrock/db/data-apps.json`
-   (needs `adb root`; GSI builds are userdebug so this works) and runs
-   `bedrock init` on-device.
+   docs/install-modes.md. Apps that were already live-installed by a previous
+   `bedrock build` (the mixed-plan flow) are absent from the manifest and are
+   not installed again. It records what remains in
+   `/data/bedrock/db/data-apps.json` (needs `adb root`; GSI builds are
+   userdebug so this works) and runs `bedrock init` on-device.
 7. **History.** Appends to `history.json` (`bedrock history`,
    `bedrock rollback ID`).
 

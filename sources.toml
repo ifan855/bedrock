@@ -6,13 +6,17 @@
 #   curl -fL '<url>' -o gsi.zip && sha256sum gsi.zip   # then paste below
 # See docs/sources.md.
 #
-# flash.android.com/preview/... URLs are entries in Google's official GSI
-# distribution (a license click-through page, not a direct zip): download
-# through it, mirror the zip, and pin the sha256 here. Android 18 entries
-# point at the direct dl.google.com artifact and carry Google's published
-# sha256. Google retires old artifacts without notice — mirrors are fine,
-# but a mirror MUST be pinned. Versions whose URLs Google has retired carry
-# url = "" until a mirror is pinned.
+# Every URL below is the direct dl.google.com artifact from Google's official
+# GSI distribution, and every sha256 is the checksum Google publishes alongside
+# it on the GSI releases page
+# (https://developer.android.com/topic/generic-system-image/releases). The
+# flash.android.com/preview/... pages for the same releases are Google's
+# license click-through download entries — a browser page, not something a
+# fetcher can pull directly — so the direct artifact is pinned instead.
+#
+# Google retires old artifacts without notice — mirrors are fine, but a mirror
+# MUST be pinned. Versions whose URLs Google has retired carry url = "" until
+# a mirror is pinned (Android 8-12: no artifacts remain on Google's servers).
 
 schema = 1
 
@@ -52,44 +56,42 @@ arch    = "arm64"
 grabber = "gsi"
 
 [sources."gsi:13"]
-kind    = "gsi"
-url     = "https://flash.android.com/preview/tm-qpr3-gsi"
-sha256  = ""
+# Android 13 QPR3 (T3B3.230413.003), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/tm/images/gsi/aosp_arm64-exp-T3B3.230413.003-9957835-d7b72a80.zip"
+sha256  = "d7b72a808b1d77f047a19749cf2e218967a60dc18b611d2c44bfc0daf3dc269f"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gsi:14"]
-kind    = "gsi"
-url     = "https://flash.android.com/preview/udc-gsi"
-sha256  = ""
+# Android 14 initial release (UP1A.231005.007), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/udc/images/gsi/aosp_arm64-exp-UP1A.231005.007-10754064-68dd726a.zip"
+sha256  = "68dd726a861678bb5abb251719e7b95632d9d05d4f097e63e094188a81346c29"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gsi:15"]
-kind    = "gsi"
-url     = "https://flash.android.com/preview/vic-gsi"
-sha256  = ""
+# Android 15 initial release (AP3A.241005.015), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/vic/images/gsi/aosp_arm64-exp-AP3A.241005.015-12366759-3c0ee79d.zip"
+sha256  = "3c0ee79d0c08977e4e287501f8378d15cdfd763d0f5c65fcf704970150b15bd8"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gsi:16"]
-kind    = "gsi"
-url     = "https://flash.android.com/preview/baklava-gsi"
-sha256  = ""
+# Android 16 initial release (BP2A.250605.031.A3), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/baklava/images/gsi/aosp_arm64-exp-BP2A.250605.031.A3-13578795-82277143.zip"
+sha256  = "8227714351abe504eb27920d0e95c1b672722d2b7c9c9610dad2aee768624add"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gsi:17"]
-kind    = "gsi"
-# Google's official distribution entry (license click-through; download, mirror and pin the sha256)
-url     = "https://flash.android.com/preview/cinnamonbun-gsi"
-sha256  = ""
+# Android 17 initial release (CP2A.260605.012), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/cinnamonbun/images/gsi/aosp_arm64-exp-CP2A.260605.012-15430684-8e545e1e.zip"
+sha256  = "8e545e1e1e977c3b43b4e54a3af463f3e7d1c3177b120e772138334e15f48f75"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gsi:18"]
-kind    = "gsi"
-# Android 18 (Daifuku) beta 2, direct dl.google.com artifact, sha256 from the official releases page
+# Android 18 (Daifuku) beta 2 (DP21.261204.009), sha256 from Google's releases page
 url     = "https://dl.google.com/developers/android/daifuku/images/gsi/aosp_arm64-exp-DP21.261204.009-17239458-b2084319.zip"
 sha256  = "b20843195a8d28aa117bca314c9df2b660ff1b0b1aeab29e040a3eb9112bcef3"
 arch    = "arm64"
@@ -136,49 +138,42 @@ arch    = "arm64"
 grabber = "gsi"
 
 [sources."gms-gsi:13"]
-kind    = "gsi"
-# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
-url     = "https://flash.android.com/preview/tm-qpr3-gsi-gms"
-sha256  = ""
+# Android 13 QPR3 GMS (T3B3.230413.003), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/tm/images/gsi/gsi_gms_arm64-exp-T3B3.230413.003-9957835-c059e7b4.zip"
+sha256  = "c059e7b4245c76073617504de8d43dbcea65d9d39e3c2ffdcc9c578ea0164899"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gms-gsi:14"]
-kind    = "gsi"
-# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
-url     = "https://flash.android.com/preview/udc-gsi-gms"
-sha256  = ""
+# Android 14 initial release GMS (UP1A.231005.007), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/udc/images/gsi/gsi_gms_arm64-exp-UP1A.231005.007-10754064-77f9c9df.zip"
+sha256  = "77f9c9dfad87c2bfdf17300cf791827eaa84adfc7535235a1ae2c063dc6537be"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gms-gsi:15"]
-kind    = "gsi"
-# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
-url     = "https://flash.android.com/preview/vic-gsi-gms"
-sha256  = ""
+# Android 15 initial release GMS (AP3A.241005.015), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/vic/images/gsi/gsi_gms_arm64-exp-AP3A.241005.015-12366759-0fdc93fe.zip"
+sha256  = "0fdc93fe82b27c177aa6dadc1c4daf69be013679e14f2f2bf1fda1ce3e9abe74"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gms-gsi:16"]
-kind    = "gsi"
-# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
-url     = "https://flash.android.com/preview/baklava-gsi-gms"
-sha256  = ""
+# Android 16 initial release GMS (BP2A.250605.031.A3), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/baklava/images/gsi/gsi_gms_arm64-exp-BP2A.250605.031.A3-13578795-38e52cb0.zip"
+sha256  = "38e52cb0a3331a5ee0c653a4da2401ce74598a955acbd00aa85b6326036154c5"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gms-gsi:17"]
-kind    = "gsi"
-# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
-url     = "https://flash.android.com/preview/cinnamonbun-gsi-gms"
-sha256  = ""
+# Android 17 initial release GMS (CP2A.260605.012), sha256 from Google's releases page
+url     = "https://dl.google.com/developers/android/cinnamonbun/images/gsi/gsi_gms_arm64-exp-CP2A.260605.012-15430684-b7b01227.zip"
+sha256  = "b7b012273f66b8c28f551ece383dda4d1cb753abe9a08c92fcc818a734fc2460"
 arch    = "arm64"
 grabber = "gsi"
 
 [sources."gms-gsi:18"]
-kind    = "gsi"
-# Google's GMS-flavored GSI (same distribution as the plain GSI, with GMS apps)
-# Android 18 (Daifuku) beta 2 GMS variant, direct dl.google.com artifact, sha256 from the official releases page
+# Android 18 (Daifuku) beta 2 GMS (DP21.261204.009), sha256 from Google's releases page
 url     = "https://dl.google.com/developers/android/daifuku/images/gsi/gsi_gms_arm64-exp-DP21.261204.009-17239458-d83220d6.zip"
 sha256  = "d83220d60bed1d50fe55edabc26a128b8d7811faced8b8aa35f9db20f2ba4c22"
 arch    = "arm64"
