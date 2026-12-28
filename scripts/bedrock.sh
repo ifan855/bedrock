@@ -636,7 +636,7 @@ _parse_pkg_file(){ # FILE NAMESTEM REPODIR REPO_NAME PRIORITY -> JSON package ob
       garr="$(printf '[%s]' "$raws" | jq -c --arg pkgname "$name" '
         # partition = where a grab lands, expressed as a container path:
         #   system / app (system app) / priv-app / product[,/app,/priv-app]
-        #   system_ext[,/app,/priv-app] / data (installed to /data by the flasher)
+        #   system_ext[,/app,/priv-app] / data (bundled in /system, seeded to /data on first boot)
         # "to" is relative to the container unless it starts with "/", and "from"
         # defaults to the container as written under the running system.
         def container($p):
@@ -1548,7 +1548,7 @@ cmd_plan(){
   done < <(jq -r '.warnings[]' "$BEDROCK_TMP/plan.json")
   local na=0
   na="$(jq '[.packages[].grabs[]? | select(.install_mode == "oneshot" or .install_mode == "lazily_tracked")] | length' "$BEDROCK_TMP/plan.json")"
-  if [ "$na" -gt 0 ]; then say "  data apps: $na APK(s) will be installed to /data by the flasher after flashing (oneshot/lazily_tracked)"; fi
+  if [ "$na" -gt 0 ]; then say "  data apps: $na APK(s) will be bundled in /system and installed to /data on first boot (oneshot/lazily_tracked)"; fi
   say "next: bedrock build -o system.img"
   return 0
 }
