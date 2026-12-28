@@ -24,9 +24,10 @@
 #   /system/system_ext/... -> system_ext content (flattened in system.img or in system_ext.img)
 #   /system/product/...    -> product content  (same idea)
 #
-# The download may be a GSI zip or a bare filesystem image (bedrock build
-# --gsi system.img), and the URL is whatever SOURCE_URL says, which is what
-# --gsi overrides.
+# The source may be a GSI zip or a bare filesystem image (bedrock build
+# --gsi system.img), and SOURCE_URL is whatever the repo pins — or the
+# local file / URL --gsi overrides it with. A local file is copied into the
+# cache rather than fetched.
 #
 # Contract (see README.md, Grabbers): verify hash before use, preserve
 # metadata, write only into $OUT, exit nonzero on any failure.
@@ -54,6 +55,61 @@ die(){ printf 'grabber[gsi]: ERROR: %s\n' "$*" >&2; exit 1; }
 say(){ printf 'grabber[gsi]: %s\n' "$*" >&2; }
 warn(){ printf 'grabber[gsi]: WARNING: %s\n' "$*" >&2; }
 
+# Resolve a SOURCE_URL that names a local file to a path on disk. Handles
+# file:// URLs (what `bedrock build --gsi <path>` produces, localhost host and
+# %XX escapes included) and bare paths (absolute, relative, ~-prefixed).
+# Prints the path and returns 0 if it is a readable regular file; otherwise
+# prints nothing and returns 1 (the source is remote, so callers should fetch
+# it instead).
+_local_source_path(){
+  local u="$1" p
+  case "$u" in
+    file://localhost/*) p="${u#file://localhost}" ;;
+    file://*)           p="${u#file://}" ;;
+    *://*)              return 1 ;;   # a remote URL, not a local file
+    *)                  p="$u" ;;     # bare path
+  esac
+  case "$p" in
+    '~'|'~/'*) p="$HOME${p#\~}" ;;
+  esac
+  if [ "${p#*%}" != "$p" ]; then
+    # decode %XX escapes (only a hand-written file:// URL needs this;
+    # bedrock's own file:// URLs carry the path literally)
+    local dec="" i c hex
+    for ((i=0; i<${#p}; i++)); do
+      c="${p:i:1}"
+      if [ "$c" = "%" ] && [ $((i+2)) -lt ${#p} ]; then
+        hex="${p:i+1:2}"
+        case "$hex" in
+          *[!0-9a-fA-F]*) dec+="$c" ;;
+          *) dec+="$(printf '\\x%s' "$hex")"; i=$((i+2)) ;;
+        esac
+      else
+        dec+="$c"
+      fi
+    done
+    p="$dec"
+  fi
+  [ -f "$p" ] && { printf '%s' "$p"; return 0; }
+  return 1
+}
+
+# "<size> <mtime>" of a file, for cache provenance/freshness checks.
+_local_stat(){ stat -c '%s %Y' "$1" 2>/dev/null || true; }
+
+# 0 if the cache entry in $1 was copied from the local file $2 and that file
+# has not changed (same path, size and mtime) since. A marker written by a
+# remote download, or left by a different local file, never matches — so a
+# cached artifact fetched under the same sha256 earlier cannot stand in for
+# the local file the user pointed at this time.
+_local_cache_fresh(){ # CACHE_DIR PATH
+  local marker="$1/local-source" mpath mstat
+  [ -f "$marker" ] || return 1
+  IFS=$'\t' read -r mpath mstat < "$marker" || return 1
+  [ "$mpath" = "$2" ] || return 1
+  [ "$mstat" = "$(_local_stat "$2")" ]
+}
+
 case "$BACKEND" in
   extract|mount) ;;
   *) warn "unknown BEDROCK_GSI_BACKEND '$BACKEND'; using extract"; BACKEND=extract ;;
@@ -71,22 +127,44 @@ if [ -z "$SOURCE_SHA256" ]; then
   fi
   say "WARNING: proceeding with UNPINNED source per BEDROCK_ALLOW_UNPINNED=1"
 fi
+# A local source (--gsi <path>) is copied into the cache, not fetched.
+LOCAL_SRC="$(_local_source_path "$SOURCE_URL" || true)"
 CACHE_KEY="$SOURCE_SHA256"
 if [ -z "$CACHE_KEY" ]; then
-  CACHE_KEY="unpinned-$(printf '%s' "$SOURCE_URL" | sha256sum | awk '{print $1}' | cut -c1-16)"
+  if [ -n "$LOCAL_SRC" ]; then
+    # Unpinned local file: key by path+size+mtime so editing the file picks
+    # up the new contents instead of serving a stale cache entry, and two
+    # different local GSIs never collide in one cache slot.
+    LOCAL_STAT="$(_local_stat "$LOCAL_SRC")"
+    CACHE_KEY="unpinned-$(printf '%s\t%s' "$LOCAL_SRC" "$LOCAL_STAT" | sha256sum | awk '{print $1}' | cut -c1-16)"
+  else
+    CACHE_KEY="unpinned-$(printf '%s' "$SOURCE_URL" | sha256sum | awk '{print $1}' | cut -c1-16)"
+  fi
 fi
 CACHE_DIR="$CACHE/files/$CACHE_KEY"
 ZIP_PATH="$CACHE_DIR/gsi.zip"
 mkdir -p "$CACHE_DIR"
 
-# ---------------------------------------------------------------- 2. download
-if [ -f "$ZIP_PATH" ]; then
+# ---------------------------------------------------------------- 2. acquire
+# A local source is copied, not fetched; a remote one is downloaded. Either
+# way the bytes are verified against the pin (if any) before they are used.
+# The cache is only trusted for a local source when the provenance marker
+# recorded at copy time still matches the file on disk (see
+# _local_cache_fresh), so a previously downloaded artifact cached under the
+# same sha256 cannot silently replace the file the user named.
+if [ -f "$ZIP_PATH" ] && { [ -z "$LOCAL_SRC" ] || _local_cache_fresh "$CACHE_DIR" "$LOCAL_SRC"; }; then
   say "using cached GSI: $ZIP_PATH"
 else
   TMP="$CACHE/parts/gsi.$$.zip"
-  say "downloading GSI (Android $ANDROID_VERSION): $SOURCE_URL"
-  curl -fL --retry 3 --retry-delay 3 -o "$TMP" "$SOURCE_URL" \
-    || { rm -f "$TMP"; die "download failed: $SOURCE_URL"; }
+  if [ -n "$LOCAL_SRC" ]; then
+    say "copying local GSI (Android $ANDROID_VERSION): $LOCAL_SRC"
+    cp -f -- "$LOCAL_SRC" "$TMP" \
+      || { rm -f "$TMP"; die "copy failed: $LOCAL_SRC"; }
+  else
+    say "downloading GSI (Android $ANDROID_VERSION): $SOURCE_URL"
+    curl -fL --retry 3 --retry-delay 3 -o "$TMP" "$SOURCE_URL" \
+      || { rm -f "$TMP"; die "download failed: $SOURCE_URL"; }
+  fi
   GOT="$(sha256sum "$TMP" | awk '{print $1}')"
   if [ -n "$SOURCE_SHA256" ]; then
     if [ "$GOT" != "$SOURCE_SHA256" ]; then
@@ -98,9 +176,16 @@ else
     # a hash the user did not give is still worth handing back, so the next
     # build can be pinned instead of trusted
     printf '%s\n' "$GOT" > "$CACHE_DIR/download.sha256"
-    say "downloaded sha256: $GOT (pass --gsi-sha256 $GOT to pin it)"
+    if [ -n "$LOCAL_SRC" ]; then
+      say "local GSI sha256: $GOT (pass --gsi-sha256 $GOT to pin it)"
+    else
+      say "downloaded sha256: $GOT (pass --gsi-sha256 $GOT to pin it)"
+    fi
   fi
   mv -f "$TMP" "$ZIP_PATH"
+  if [ -n "$LOCAL_SRC" ]; then
+    printf '%s\t%s\n' "$LOCAL_SRC" "$(_local_stat "$LOCAL_SRC")" > "$CACHE_DIR/local-source" || true
+  fi
 fi
 
 # ------------------------------------------- 3. unzip (or take a bare image)
