@@ -1,7 +1,7 @@
 # The flasher
 
 `bedrock flash` delegates to `scripts/bedrock-flash.sh` (shipped in images as
-`/system/bin/bedrock-flash` via the `bedrock-flasher` package). It is the
+`/system/bin/bedrock-flash` via the `bedrock-flasher` package, when selected). It is the
 safety-sensitive piece of bedrock; every destructive command goes through
 `run()`, and `--dry-run` prints exactly what would have happened.
 
@@ -33,14 +33,16 @@ safety-sensitive piece of bedrock; every destructive command goes through
    `fastboot flash system` runs. `--recovery` stages the image and reboots to
    recovery instead (bedrock does not drive recovery menus; that is as far as
    automation goes).
-6. **/data phase.** After flashing, the flasher waits for `sys.boot_completed`
-   and installs every `oneshot` / `lazily_tracked` APK **onto /data** with
-   `adb install`. These APKs are deliberately *not* in system.img — see
-   docs/install-modes.md. Apps that were already live-installed by a previous
-   `bedrock build` (the mixed-plan flow) are absent from the manifest and are
-   not installed again. It records what remains in
-   `/data/bedrock/db/data-apps.json` (needs `adb root`; GSI builds are
-   userdebug so this works) and runs `bedrock init` on-device.
+6. **Post-flash init.** After flashing, the flasher waits for
+   `sys.boot_completed` and runs `bedrock init` on-device (best-effort: an
+   image built without the `bedrock` package has no binary to run; the
+   in-image first-boot services seed state and install bundled /data apps
+   regardless). The flasher deliberately does **not** install
+   `oneshot` / `lazily_tracked` APKs: they are bundled in the image under
+   `/system/etc/bedrock/data-apps/` and installed onto /data by the image's
+   first-boot seeder — see docs/install-modes.md. (Apps live-installed by a
+   `bedrock build` before composition are excluded from that bundle, so
+   they are not installed twice.)
 7. **History.** Appends to `history.json` (`bedrock history`,
    `bedrock rollback ID`).
 
@@ -50,7 +52,6 @@ safety-sensitive piece of bedrock; every destructive command goes through
 bedrock flash --dry-run system.img     # show what would be written, write nothing
 bedrock flash --slot a system.img      # explicit slot (A/B); "other" = inactive
 bedrock flash --recovery system.img    # force recovery staging (A-only)
-bedrock flash --no-data-apps system.img
 bedrock flash --force system.img       # override the lock-state refusals
 ```
 

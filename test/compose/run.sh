@@ -41,6 +41,12 @@ printf '#!/system/bin/init\n' > "$FX/system/bin/init"
 chmod 0755 "$FX/system/bin/init"
 printf '#!/system/bin/sh\n' > "$FX/system/bin/sh"
 chmod 0700 "$FX/system/bin/sh"
+# A stand-in bedrock binary for section 7's package-selection checks. It
+# must NOT live under $FX/system/bin: the base package grabs that tree, so
+# a stub there would land in every image regardless of selection.
+mkdir -p "$FX/payloads"
+printf '#!/system/bin/sh\necho fixture-bedrock\n' > "$FX/payloads/bedrock"
+chmod 0755 "$FX/payloads/bedrock"
 cat > "$FX/system/build.prop" <<'EOF'
 ro.build.version.release=18
 ro.build.version.sdk=38
@@ -85,7 +91,7 @@ set -Eeuo pipefail
 [ -n "${FIXTURE_ROOT:-}" ] || { echo "FIXTURE_ROOT missing" >&2; exit 1; }
 src="$FIXTURE_ROOT/${GRAB_FROM#/}"
 if [ ! -e "$src" ]; then
-  case "${GRAB_ARGS:-}" in *'"optional": true'*) exit 0 ;; esac
+  case "${GRAB_ARGS:-}" in *'"optional":true'*|*'"optional": true'*) exit 0 ;; esac
   echo "fixture grabber: no such path $GRAB_FROM" >&2
   exit 1
 fi
@@ -478,6 +484,188 @@ else
   fail "unhelpful error for a bad --gsi-sha256"; show "$WORK/gsi4.log"
 fi
 bash "$BEDROCK" remove probe >/dev/null 2>&1 || true
+
+# --------------------------------------- 7. config always, bedrock when selected
+# The build configuration snapshot must be copied into every composed image
+# whether or not the bedrock package was selected; the bedrock *binary*
+# lands only when the user selects it.
+echo "-- seeded configuration (always) + bedrock binary (only when selected)"
+cat > "$ROM_REPO/bedrock/bedrock.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "bedrock"
+description = "fixture bedrock binary"
+license     = "GPL-3.0-or-later"
+
+[[version]]
+id      = "18"
+depends = ["android@18"]
+
+[[version.grab]]
+source = "fixture"
+from   = "/payloads/bedrock"
+to     = "/system/bin/bedrock"
+type   = "file"
+EOF
+sync_all || fail "re-sync with bedrock package"
+
+# (a) bedrock NOT selected: configuration seeded, no binary
+if build; then
+  pass "build without bedrock selected"
+else
+  fail "build without bedrock selected failed"; show "$WORK/build.log"
+fi
+TREE="$(last_tree)/tree"
+if [ ! -e "$TREE/system/bin/bedrock" ]; then
+  pass "no /system/bin/bedrock when the bedrock package is not selected"
+else
+  fail "/system/bin/bedrock present without selecting bedrock: $(cat "$TREE/system/bin/bedrock" 2>/dev/null | head -n1)"
+fi
+if [ ! -e "$TREE/system/bin/bedrock-flash" ]; then
+  pass "no /system/bin/bedrock-flash when bedrock-flasher is not selected"
+else
+  fail "/system/bin/bedrock-flash present without selecting bedrock-flasher"
+fi
+if jq -e '.packages.android and .packages.acme' "$TREE/system/etc/bedrock/world" >/dev/null 2>&1; then
+  pass "plan snapshot seeded into /system/etc/bedrock/world regardless"
+else
+  fail "seeded world wrong: $(cat "$TREE/system/etc/bedrock/world" 2>/dev/null)"
+fi
+if [ -s "$TREE/system/etc/bedrock/sys-signature" ]; then pass "sys-signature seeded regardless"; else fail "sys-signature missing"; fi
+if grep -q "^priority = " "$TREE/system/etc/bedrock/repos.toml" 2>/dev/null; then
+  pass "seeded repos.toml preserves repo priority"
+else
+  fail "seeded repos.toml lost priority: $(cat "$TREE/system/etc/bedrock/repos.toml" 2>/dev/null)"
+fi
+if [ -f "$TREE/system/bin/bedrock-init.sh" ] && [ -f "$TREE/system/etc/init/bedrock-init.rc" ] \
+   && head -n1 "$TREE/system/bin/bedrock-init.sh" | grep -q '^#!/system/bin/sh'; then
+  pass "POSIX-sh first-boot seeder + init rc seeded regardless"
+else
+  fail "first-boot seeder missing"
+fi
+if [ -d "$TREE/system/etc/bedrock/grabbers" ]; then pass "grabbers dir seeded regardless"; else fail "grabbers dir missing"; fi
+FSC="$(last_tree)/fs_config"
+if grep -q "^etc/bedrock/world " "$FSC" && grep -q "^bin/bedrock-init.sh " "$FSC"; then
+  pass "seeded configuration is labeled/fs_configged (seeded before labeling)"
+else
+  fail "seeded configuration missing from fs_config: $(grep -E 'bedrock' "$FSC" 2>/dev/null | head -n5)"
+fi
+if grep -q "^bin/bedrock " "$FSC"; then
+  fail "fs_config lists bin/bedrock although the binary was not installed"
+else
+  pass "fs_config has no bin/bedrock when not selected"
+fi
+if jq -e '.builder_version | length > 0' "$WORK/out/system.img.bedrock-meta.json" >/dev/null 2>&1; then
+  pass "metadata records builder version"
+else
+  fail "metadata lacks builder_version"
+fi
+
+# (a2) dependencies are recorded as installed (explicit:false); the
+# builder's world (intent) is unchanged by a build
+cat > "$ROM_REPO/bedrock/wrapper.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "wrapper"
+description = "fixture metapackage depending on acme"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "18"
+depends = ["acme@18"]
+EOF
+cat > "$ROM_REPO/bedrock/emptydep.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "emptydep"
+description = "fixture package whose only grab is optional and absent"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "18"
+depends = ["android@18"]
+
+[[version.grab]]
+source = "fixture"
+from   = "/missing-thing"
+to     = "/system/etc/emptydep.conf"
+type   = "file"
+args   = { optional = true }
+EOF
+sync_all || fail "re-sync with wrapper/emptydep"
+bash "$BEDROCK" remove acme >"$WORK/rm-acme.log" 2>&1 || fail "remove acme (make it a mere dependency)"
+bash "$BEDROCK" install wrapper@18 >"$WORK/i-wrap.log" 2>&1 || fail "install wrapper"
+if build; then
+  pass "build with acme pulled in only as a dependency"
+else
+  fail "build with wrapper failed"; show "$WORK/build.log"
+fi
+TREE="$(last_tree)/tree"
+if jq -e '.packages.wrapper.explicit == true and .packages.acme.explicit == false and .packages.acme.version == "18" and .packages.android' "$TREE/system/etc/bedrock/world" >/dev/null 2>&1; then
+  pass "seeded world records dependencies as installed (explicit:false)"
+else
+  fail "seeded world missing dependency entries: $(cat "$TREE/system/etc/bedrock/world" 2>/dev/null)"
+fi
+if jq -e '.packages.wrapper and (.packages.acme == null)' "$BEDROCK_HOME/world" >/dev/null 2>&1; then
+  pass "builder world unchanged by build (roots-only intent)"
+else
+  fail "builder world mutated by build: $(cat "$BEDROCK_HOME/world" 2>/dev/null)"
+fi
+# Adopting the seeded world (the on-device path), then removing the root
+# that pulled acme in, prunes the now-orphaned implicit dependency.
+cp "$TREE/system/etc/bedrock/world" "$BEDROCK_HOME/world"
+bash "$BEDROCK" remove wrapper >"$WORK/rm-wrap.log" 2>&1 || fail "remove wrapper"
+if jq -e '(.packages.wrapper == null) and (.packages.acme == null) and .packages.android' "$BEDROCK_HOME/world" >/dev/null 2>&1; then
+  pass "remove prunes orphaned implicit dependencies from an adopted world"
+else
+  fail "adopted world not pruned correctly: $(cat "$BEDROCK_HOME/world" 2>/dev/null)"
+fi
+bash "$BEDROCK" install acme@18 >"$WORK/i-acme2.log" 2>&1 || fail "reinstall acme as explicit root"
+
+# (a3) a package whose grabs are all optional and matched nothing is NOT
+# recorded as installed (it contributed no files to the image)
+bash "$BEDROCK" install emptydep@18 >"$WORK/i-empty.log" 2>&1 || fail "install emptydep"
+if build; then
+  pass "build with all-optional-empty package"
+else
+  fail "build with emptydep failed"; show "$WORK/build.log"
+fi
+TREE="$(last_tree)/tree"
+if jq -e '.packages.emptydep == null and .packages.acme and .packages.android' "$TREE/system/etc/bedrock/world" >/dev/null 2>&1; then
+  pass "all-optional-empty package excluded from seeded installed world"
+else
+  fail "seeded world wrong for emptydep: $(cat "$TREE/system/etc/bedrock/world" 2>/dev/null)"
+fi
+if jq -e '.packages.emptydep' "$BEDROCK_HOME/world" >/dev/null 2>&1; then
+  pass "builder world still lists emptydep as intent"
+else
+  fail "builder world lost emptydep intent"
+fi
+bash "$BEDROCK" remove emptydep >/dev/null 2>&1 || true
+
+# (b) bedrock selected: its grab installs /system/bin/bedrock
+bash "$BEDROCK" install bedrock@18 >"$WORK/i-bedrock.log" 2>&1 || fail "install bedrock@18"
+if build; then
+  pass "build with bedrock selected"
+else
+  fail "build with bedrock selected failed"; show "$WORK/build.log"
+fi
+TREE="$(last_tree)/tree"
+if grep -q "fixture-bedrock" "$TREE/system/bin/bedrock" 2>/dev/null; then
+  pass "selected bedrock package installs /system/bin/bedrock"
+else
+  fail "selected bedrock package did not install /system/bin/bedrock"
+fi
+if [ -x "$TREE/system/bin/bedrock" ]; then pass "/system/bin/bedrock is executable"; else fail "/system/bin/bedrock not executable"; fi
+if jq -e '.packages.android and .packages.bedrock' "$TREE/system/etc/bedrock/world" >/dev/null 2>&1; then
+  pass "configuration still seeded when bedrock is selected"
+else
+  fail "seeded world wrong with bedrock selected"
+fi
+bash "$BEDROCK" remove bedrock >/dev/null 2>&1 || true
 
 echo
 if [ "$FAIL" = 0 ]; then echo "test/compose: ALL PASS"; else echo "test/compose: FAILURES"; exit 1; fi

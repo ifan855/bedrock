@@ -85,7 +85,7 @@ Because base content comes from a GSI, versions 8 through 18 are all supported f
 
 1. **Repos** are git repositories containing a `bedrock/` directory of package files, a `sources.toml`, and optionally `grabbers/`. `bedrock repo add` registers one; `bedrock repo sync` fetches it.
 2. **Packages** are versioned recipes. Each version says what to grab, from where, and where to put it. Dependencies are declared per version.
-3. **The plan** (called the *world*) is the set of packages at pinned versions that the next build will contain. `install`, `remove`, `upgrade`, `downgrade`, and `pin` edit the plan. None of them touch an image.
+3. **The plan** (called the *world*) is the set of packages at pinned versions that the next build will contain. `install`, `remove`, `upgrade`, `downgrade`, and `pin` edit the plan. None of them touch an image. The builder's world records only the packages you selected (intent, `explicit: true`); dependencies are resolved at plan/build time. The world *seeded into the image* is different — it is installed reality, recorded package-by-package as the build copies each one in: dependencies included (`explicit: false`, at the versions actually installed), and packages whose grabs all matched nothing (optional grabs) excluded, since the image does not contain them.
 4. **Build** resolves the plan, runs each package's grabber against its source, and assembles a system.img from the staging tree.
 5. **Verify** checks that the produced image is bootable: every file has a SELinux label, every file's uid/gid/mode/caps match what the policy expects, and the partition layout is coherent.
 6. **Flash** hands the image to the flasher, which detects whether the device is A/B or A-only and stages it accordingly.
@@ -115,7 +115,7 @@ This installs bedrock into `~/.local/bin` (or `$BEDROCK_HOME/bin`) and creates `
 
 ### On a device
 
-bedrock is a package in your image. Add `bedrock` to the plan and it lands in `/system/bin/bedrock`, with its data in `/data/bedrock`. See [On-device bedrock](#on-device-bedrock).
+Every composed image carries a snapshot of the build configuration — plan, repos, signature, grabbers — in `/system/etc/bedrock/`, whether or not you add the `bedrock` package. The bedrock *binary* itself (`/system/bin/bedrock`, plus `/system/bin/bedrock-flash`) lands in the image only when you select the `bedrock` package (`bedrock install bedrock`), which grabs it from the repo. Runtime state lives in `/data/bedrock`. See [On-device bedrock](#on-device-bedrock).
 
 ## Quick start
 
@@ -588,9 +588,9 @@ Install mode is a build-time declaration. On-device enforcement of `tracked` dep
 
 - **app-only plan** — every grab is a /data app: the APKs are installed directly (`pm install` / `adb install -r`) and **no system.img is composed at all**.
 - **system unchanged** — the plan's system side matches the running image (each build seeds a content signature into the image): apps install live, no image.
-- **mixed plan** — the /data apps install live **first**, then the image is composed; the flasher skips the apps already installed.
+- **mixed plan** — the /data apps install live **first**, then the image is composed; apps already installed live are dropped from the bundled manifest, so the image's first-boot seeder does not reinstall them. (The flasher never installs /data apps — the seeder is the only post-flash installer.)
 
-`--no-live-apks` forces the old image-only path. Without a reachable device, everything behaves as before (apps staged next to the image for the flasher).
+`--no-live-apks` forces the old image-only path. Without a reachable device, everything behaves as before (apps bundled into the image for the seeder, and staged next to it).
 
 ## Upgrading and downgrading
 
@@ -651,7 +651,7 @@ No special casing. The old bedrock only needs to be functional enough to compose
 
 ### Instant self-update (optional)
 
-For a no-reboot self-update, bedrock supports a split layout: `/system/bin/bedrock` is a thin, stable shim that execs `/data/bedrock/current/bedrock` when it exists, falling back to the in-image copy. The payload lives in /data, where updates are ordinary file writes — download to a new directory, fsync, atomically rename.
+For a no-reboot self-update, bedrock supports a split layout: the in-image `/system/bin/bedrock` doubles as a shim (its first lines) and execs `/data/bedrock/current/bedrock` when a payload exists, falling back to the in-image copy. A new image carries whatever bedrock the `bedrock` package grabbed at build time (see [On-device bedrock](#on-device-bedrock)), so after a rebuild+flash the in-image copy and the payload can legitimately be different versions; the payload wins while both exist. The payload lives in /data, where updates are ordinary file writes — download to a new directory, fsync, atomically rename.
 
 ```sh
 bedrock self-update          # updates the /data payload only; takes effect immediately
@@ -700,6 +700,7 @@ bedrock flash system.img
 2. **Checks the bootloader state.** Locked bootloader + downgrade = refuse (see [Downgrade](#downgrade)). Locked bootloader + upgrade with a newer rollback index = refuse unless `--force`.
 3. **Checks the target partition layout.** `system`, `system_ext`, and `product` are written where the device expects them. On devices where system_ext and product are separate partitions, the flasher requires the build to have produced them (see [Repository layout](#repository-layout) note on system_ext).
 4. **Verifies the image hash before writing.** A corrupted transfer is refused, not flashed.
+5. **Runs `bedrock init` on-device after the new image boots** (best-effort). It does not install /data apps — the image bundles them and its first-boot init seeder installs them on /data.
 
 ### Flash modes
 
@@ -895,19 +896,30 @@ bedrock can run inside the image it built. This is how on-device upgrades, downg
 ### Layout
 
 ```
-/system/bin/bedrock                 # thin shim (in the image)
-/system/etc/bedrock/repos.toml      # default repos seeded by the image (read-only)
-/system/etc/bedrock/world           # plan as of build time (read-only)
+/system/bin/bedrock                 # only if the bedrock package was selected
+/system/bin/bedrock-flash           # only if the bedrock-flasher package was selected
+/system/bin/bedrock-init.sh         # POSIX-sh first-boot seeder (/system/etc/init/bedrock-init.rc)
+/system/etc/bedrock/world           # installed packages as of build time (deps included, read-only)
 /system/etc/bedrock/sys-signature   # system-content signature of this image (read-only)
+/system/etc/bedrock/repos.toml      # repos (name, url, priority) seeded by the image (read-only)
+/system/etc/bedrock/grabbers/       # builtin grabbers (read-only)
+/system/etc/bedrock/data-apps/      # bundled /data APKs + manifest.tsv (first-boot seeding)
 /data/bedrock/                      # state, updated by bedrock (read-write)
   ├── world                         # authoritative plan
-  ├── repos/                        # synced repos
+  ├── repos.json, repos/            # registered + synced repos
   ├── cache/                        # downloaded GSIs, archives and APKs
   ├── staging/                      # composed images awaiting flash
+  ├── db/data-apps.json             # /data apps bedrock tracks (lazily_tracked + live-installed)
+  ├── db/seeded-apps                # keys the in-image seeder installed
+  ├── current/                      # self-update payload (split layout, see Self-update)
   └── history.json                  # builds and flashes
 ```
 
-On first boot after flashing, if `/data/bedrock/world` does not exist, bedrock copies `/system/etc/bedrock/world` and adds the repos from `/system/etc/bedrock/repos.toml`. After that, /data is authoritative. The in-image world is a record of what the image contains; the /data world is what the user has decided to run next.
+**How bedrock gets into the image.** Only via the `bedrock` *package*: add `bedrock` to the plan (`bedrock install bedrock`) and the build grabs `scripts/bedrock.sh` to `/system/bin/bedrock` (likewise `bedrock-flasher` for `/system/bin/bedrock-flash`). The grab is deliberately unpinned — bedrock cannot pin a hash of itself — so such builds need `--allow-unpinned` and get whatever the source ref held that day. Not selecting the package means no bedrock binary on the device; everything else below still happens.
+
+**Where configuration lives.** The builder is authoritative while building: `world` (the plan — only the packages you selected, as intent), `repos.json` + synced `repos/`, `cache/`, `staging/` and `history.json` under `$BEDROCK_HOME` (`~/.bedrock` on a PC, `/data/bedrock` on-device). **Regardless of whether bedrock was selected**, every composed image carries a read-only snapshot of that configuration (`/system/etc/bedrock/{world,sys-signature,repos.toml,grabbers}` plus the first-boot scripts), seeded before labeling so it gets proper fs_config/SELinux treatment — with one deliberate difference: the seeded `world` is *installed reality*, built up during the build as each package is copied in. It contains the full resolved closure, dependencies included and marked `explicit: false` at their installed versions (the resolver honours those as pins on rebuild, so an adopted world rebuilds to the same set), and it excludes packages that contributed no files (all-optional grabs). Removing a root from an adopted world prunes its now-orphaned dependencies. That snapshot is how a later bedrock install — or PC bedrock over adb — learns what the image was built from. `system.img.bedrock-meta.json` (beside the image, not in it) additionally records the resolved plan, both world snapshots (`world_snapshot` = builder intent, `installed_world` = seeded reality) and the /data-app manifest rows.
+
+**Bootstrap — how the device adopts the builder's plan.** Three triggers, same rules: (a) the first-boot `bedrock-init.sh` service (POSIX sh, no bash/jq needed) runs at `sys.boot_completed`; (b) the flasher runs `bedrock init` on-device after the new image boots; (c) run `bedrock init` by hand. The in-image plan is adopted only when `/data/bedrock/world` is missing or still the empty default; a non-empty /data plan is authoritative and is never clobbered — except by `bedrock init --force`, which adopts the image's plan (the cross-device case: an image built on PC A, flashed to a device that already had a different plan). Seeded repos keep their build-time priorities. Note full on-device bedrock still needs `bash` and `jq` on the device; the first-boot seeder deliberately does not.
 
 ### What works on-device
 

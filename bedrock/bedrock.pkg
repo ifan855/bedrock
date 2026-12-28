@@ -11,6 +11,11 @@ license     = "GPL-3.0-or-later"
 id      = "0.2.0"
 depends = []
 
+# This package is how bedrock itself gets into an image: selecting it is
+# what installs /system/bin/bedrock. (The build configuration snapshot in
+# /system/etc/bedrock/ is seeded into every composed image regardless --
+# see _seed_image_state in scripts/bedrock.sh -- but without this package
+# there is no bedrock binary on the device to read it.)
 # Deliberately unpinned: this grab is bedrock fetching *itself*, so any sha256
 # written here would have to be updated by the commit that changes it — a hash
 # that can never be computed before the file it pins exists. The consequence is
