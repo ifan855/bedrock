@@ -41,6 +41,10 @@ printf '#!/system/bin/sh\necho init\n' > "$FS/bin/init"
 printf 'ro.build.version.release=18\n' > "$FS/etc/build.prop"
 printf 'extra\n' > "$FS/etc/extra.conf"
 printf 'placeholder\n' > "$FS/priv-app/Foo/Foo.apk"
+mkdir -p "$FS/apex/com.android.flat/bin"
+printf 'art apex payload\n' > "$FS/apex/com.android.art.apex"
+printf 'capex payload\n' > "$FS/apex/com.android.capexonly.capex"
+printf 'flattened dex2oat\n' > "$FS/apex/com.android.flat/bin/dex2oat"
 printf '#!/system/bin/toybox\n' > "$FS/bin/toybox"
 printf 'bin\t0\t0\t040755\nbin/init\t0\t2000\t0100755\nbin/toybox\t0\t0\t0100755\netc\t0\t0\t040755\netc/build.prop\t0\t0\t0100644\netc/extra.conf\t0\t1000\t0100640\npriv-app\t0\t0\t040755\npriv-app/Foo\t0\t0\t040755\npriv-app/Foo/Foo.apk\t0\t0\t0100644\n' > "$FS/.meta"
 # cap_net_bind_service (0x1000), vfs_cap_revision_2: the blob an ext4 inode
@@ -129,14 +133,14 @@ PY
 IMG_SHA="$(sha256sum "$WORK/system.img" | awk '{print $1}')"
 
 # a bare image, not a zip: `bedrock build --gsi system.img` has to work
-grab(){ # FROM TO MODE [extra env...]
+grab(){ # FROM TO MODE [extra env...] (extra env last, so it can override)
   local from="$1" to="$2" mode="$3"; shift 3
   rm -rf "$WORK/out" "$WORK/out.meta"; mkdir -p "$WORK/out"
-  env "$@" STUB_FS="$FS" PATH="$WORK/stub:$PATH" \
+  env STUB_FS="$FS" PATH="$WORK/stub:$PATH" \
     SOURCE_KIND=gsi SOURCE_URL="file://$WORK/system.img" SOURCE_SHA256="$IMG_SHA" \
     CACHE="$WORK/cache" OUT="$WORK/out" ANDROID_VERSION=18 \
     GRAB_ARGS='{}' GRAB_FROM="$from" GRAB_TO="$to" GRAB_MODE="$mode" \
-    GRAB_META="$WORK/out.meta" \
+    GRAB_META="$WORK/out.meta" "$@" \
     bash "$GSI" >"$WORK/grab.log" 2>&1
 }
 
@@ -189,6 +193,67 @@ if grab /system/etc/build.prop /system/etc/g0-build.prop file \
   pass "renamed to g0-build.prop"
 else
   fail "rename not honoured: $(cd "$WORK/out" && find . -type f | tr '\n' ' ')"
+fi
+
+echo "-- APEX module mount point resolves to the packaged file"
+# /system/apex/com.android.art exists only on a running device (apexd mounts
+# the module there); the image carries com.android.art.apex. A tree grab of
+# the mount-point spelling — the form that used to die with "path not found
+# in the GSI" — must land the packaged file, suffix and all.
+if grab /system/apex/com.android.art /system/apex/com.android.art tree \
+   && [ -f "$WORK/out/system/apex/com.android.art.apex" ] \
+   && [ ! -e "$WORK/out/system/apex/com.android.art" ] \
+   && grep -qx "# bedrock-output: /system/apex/com.android.art.apex" "$WORK/out.meta"; then
+  pass "mount-point tree grab landed com.android.art.apex and reported it to bedrock"
+else
+  fail "APEX mount-point grab"; show "$WORK/grab.log"
+fi
+if grab /apex/com.android.art /system/apex/com.android.art tree \
+   && [ -f "$WORK/out/system/apex/com.android.art.apex" ]; then
+  pass "/apex/<module> alias resolves to the packaged file"
+else
+  fail "/apex alias grab"; show "$WORK/grab.log"
+fi
+if grab /system/apex/com.android.capexonly /system/apex/com.android.capexonly tree \
+   && [ -f "$WORK/out/system/apex/com.android.capexonly.capex" ]; then
+  pass "compressed module landed as .capex (suffix preserved, not renamed to .apex)"
+else
+  fail "capex grab"; show "$WORK/grab.log"
+fi
+if grab /system/apex/com.android.capexonly.apex /system/apex/com.android.capexonly.apex file \
+   && [ -f "$WORK/out/system/apex/com.android.capexonly.capex" ] \
+   && [ ! -e "$WORK/out/system/apex/com.android.capexonly.apex" ]; then
+  pass ".apex request against a .capex-only image landed the .capex under its real name"
+else
+  fail "apex->capex suffix resolution"; show "$WORK/grab.log"
+fi
+if grab /system/apex/com.android.flat /system/apex/com.android.flat tree \
+   && [ -f "$WORK/out/system/apex/com.android.flat/bin/dex2oat" ]; then
+  pass "flattened module directory still grabs as a tree"
+else
+  fail "flattened APEX grab"; show "$WORK/grab.log"
+fi
+if grab /system/apex/com.android.art/bin/dex2oat /system/apex/com.android.art/bin/dex2oat file; then
+  fail "inside-payload grab claimed success on a packed image"
+elif grep -q "inside the com.android.art APEX payload" "$WORK/grab.log"; then
+  pass "inside-payload path fails with an actionable explanation, not a bare not-found"
+else
+  fail "inside-payload diagnostic missing"; show "$WORK/grab.log"
+fi
+if grab /system/apex/com.android.art/bin/dex2oat /system/apex/com.android.art/bin/dex2oat file GRAB_ARGS='{"optional":true}' \
+   && grep -q "optional grab: /system/apex/com.android.art/bin/dex2oat not present" "$WORK/grab.log" \
+   && grep -q "APEX payload" "$WORK/grab.log"; then
+  pass "optional inside-payload grab skips cleanly"
+else
+  fail "optional inside-payload grab"; show "$WORK/grab.log"
+fi
+if grab /system/apex/com.android.nosuchmodule /system/apex/com.android.nosuchmodule tree; then
+  fail "grab of a module the image does not carry claimed success"
+elif grep -q "path not found in the GSI: /system/apex/com.android.nosuchmodule" "$WORK/grab.log" \
+   && grep -q "tried:" "$WORK/grab.log"; then
+  pass "missing APEX module reports the candidates it tried"
+else
+  fail "missing-module diagnostic"; show "$WORK/grab.log"
 fi
 
 echo "-- extract backend: zip of the same image"
@@ -253,8 +318,9 @@ echo "-- device-root layout: compat symlinks at the image root must never win"
 # copy the dangling symlink and die with "extraction ... did not produce a
 # directory"; the resolution has to find system/bin instead.
 DR="$WORK/devroot"
-mkdir -p "$DR/system/bin" "$DR/system/etc" "$DR/system/system_ext/priv-app/SysUI" \
+mkdir -p "$DR/system/bin" "$DR/system/etc" "$DR/system/system_ext/priv-app/SysUI" "$DR/system/apex" \
          "$WORK/cache-d" "$WORK/out-d"
+printf 'art apex payload\n' > "$DR/system/apex/com.android.art.apex"
 printf 'real init\n' > "$DR/system/bin/init"
 printf 'ro.build.version.release=18\n' > "$DR/system/etc/build.prop"
 printf 'ui apk\n' > "$DR/system/system_ext/priv-app/SysUI/SysUI.apk"
@@ -297,6 +363,14 @@ if grabdr /system/system_ext/priv-app /system/system_ext/priv-app tree \
   pass "flattened system_ext tree resolves under system/"
 else
   fail "device-root system_ext grab"; show "$WORK/grabd.log"
+fi
+# the exact reported failure: Android 13+ device-root GSI, mount-point grab
+if grabdr /system/apex/com.android.art /system/apex/com.android.art tree \
+   && [ -f "$WORK/out-d/system/apex/com.android.art.apex" ] \
+   && grep -q "APEX module mount point" "$WORK/grabd.log"; then
+  pass "device-root: /system/apex/com.android.art mount point resolves to the packaged .apex under system/"
+else
+  fail "device-root APEX grab"; show "$WORK/grabd.log"
 fi
 
 echo "-- missing extractor is refused with an explanation"

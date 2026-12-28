@@ -410,25 +410,31 @@ depends = []
 source  = "gsi:8"
 from    = "/system/lib64"
 to      = "/system/lib64"
-mode    = "tree"
+type    = "tree"
 include = ["libart*", "libdex*", "libandroid_runtime*"]
 
 [[version.grab]]
 source  = "gsi:8"
 from    = "/system/bin"
 to      = "/system/bin"
-mode    = "tree"
+type    = "tree"
 include = ["dex2oat", "app_process*"]
 
 [[version]]
-id      = "10"
-depends = ["android-apex@10"]
+id      = "12"
+depends = ["android-apex@12"]
 
+# ART is an APEX from Android 12: in the image it is the packaged *file*
+# com.android.art.apex (or .capex), never the /system/apex/com.android.art
+# directory — that is a mount point apexd creates at boot, so grabbing it
+# fails with "path not found in the GSI". android-apex@12 already grabs the
+# whole /system/apex tree with the real filenames; this grab is the explicit
+# form, and the gsi grabber resolves either suffix to what the image carries.
 [[version.grab]]
-source = "gsi:10"
-from   = "/system/apex/com.android.art"
-to     = "/system/apex/com.android.art"
-mode   = "tree"
+source = "gsi:12"
+from   = "/system/apex/com.android.art.apex"
+to     = "/system/apex/com.android.art.apex"
+type   = "file"
 ```
 
 **An APK package.** Install mode determines how bedrock tracks it.

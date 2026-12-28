@@ -4,12 +4,23 @@ schema = 1
 
 [package]
 name        = "android-runtime"
-description = "ART runtime: libart, dex2oat, app_process (and the ART APEX on 12+)"
+description = "ART runtime: libart, dex2oat, app_process (the ART APEX itself arrives via android-apex on 12+)"
 license     = "Apache-2.0"
 
 # The shape of ART changed across releases:
 #   8-11 : libart* / dex2oat / app_process live in /system/lib{,64} and /system/bin
-#   12-18: ART is the com.android.art APEX inside /system/apex
+#   12-18: ART is the com.android.art APEX. There is deliberately NO grab for
+#          it here: /system/apex/com.android.art is a mount point apexd
+#          creates at boot, not a path in the image — a packed GSI carries
+#          the module as the FILE /system/apex/com.android.art.apex (or
+#          .capex when compressed), so grabbing the directory dies with
+#          "path not found in the GSI" on every packed image (that spelling
+#          comes from listing a *running* device, where the mount exists).
+#          The payload arrives through the android-apex@N dependency, whose
+#          whole-/system/apex tree grab preserves the packaged filename and
+#          is right on packed and flattened layouts alike. What this package
+#          grabs on 12+ is only the /system/bin symlinks that point into the
+#          mounted APEX (app_process*, dex2oat*) — those exist in the image.
 
 [[version]]
 id      = "8"
@@ -117,12 +128,6 @@ depends = ["android-apex@12"]
 
 [[version.grab]]
 source       = "gsi:12"
-from         = "/system/apex/com.android.art"
-to           = "/system/apex/com.android.art"
-type         = "tree"
-
-[[version.grab]]
-source       = "gsi:12"
 from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
@@ -139,12 +144,6 @@ args         = { optional = true }
 [[version]]
 id      = "13"
 depends = ["android-apex@13"]
-
-[[version.grab]]
-source       = "gsi:13"
-from         = "/system/apex/com.android.art"
-to           = "/system/apex/com.android.art"
-type         = "tree"
 
 [[version.grab]]
 source       = "gsi:13"
@@ -167,12 +166,6 @@ depends = ["android-apex@14"]
 
 [[version.grab]]
 source       = "gsi:14"
-from         = "/system/apex/com.android.art"
-to           = "/system/apex/com.android.art"
-type         = "tree"
-
-[[version.grab]]
-source       = "gsi:14"
 from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
@@ -189,12 +182,6 @@ args         = { optional = true }
 [[version]]
 id      = "15"
 depends = ["android-apex@15"]
-
-[[version.grab]]
-source       = "gsi:15"
-from         = "/system/apex/com.android.art"
-to           = "/system/apex/com.android.art"
-type         = "tree"
 
 [[version.grab]]
 source       = "gsi:15"
@@ -217,12 +204,6 @@ depends = ["android-apex@16"]
 
 [[version.grab]]
 source       = "gsi:16"
-from         = "/system/apex/com.android.art"
-to           = "/system/apex/com.android.art"
-type         = "tree"
-
-[[version.grab]]
-source       = "gsi:16"
 from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
@@ -242,12 +223,6 @@ depends = ["android-apex@17"]
 
 [[version.grab]]
 source       = "gsi:17"
-from         = "/system/apex/com.android.art"
-to           = "/system/apex/com.android.art"
-type         = "tree"
-
-[[version.grab]]
-source       = "gsi:17"
 from         = "/system/bin"
 to           = "/system/bin"
 type         = "tree"
@@ -264,12 +239,6 @@ args         = { optional = true }
 [[version]]
 id      = "18"
 depends = ["android-apex@18"]
-
-[[version.grab]]
-source       = "gsi:18"
-from         = "/system/apex/com.android.art"
-to           = "/system/apex/com.android.art"
-type         = "tree"
 
 [[version.grab]]
 source       = "gsi:18"

@@ -691,6 +691,26 @@ _fs_meta_uncached(){ # BASE PATH [TREE]
 # TREE grab only accepts a candidate that is a real directory in the image, so
 # a compatibility symlink can never win the resolution: the walk falls through
 # to the next candidate (the real tree, or a separate partition image) instead.
+#
+# APEX modules are the one place where a "running system" path does not exist
+# in the image at all. /apex/<module> (bind-mounted at
+# /system/apex/<module> on some builds) is a mount point apexd creates at
+# boot; taking paths from a running device (adb ls /system/apex) therefore
+# produces grabs the image can never satisfy — this is exactly how
+# "path not found in the GSI: /system/apex/com.android.art" happened. The
+# image packs each module as a FILE inside an apex directory
+# (apex/<module>.apex, or apex/<module>.capex when compressed, Android 12+),
+# or, on flattened-APEX builds, as the expanded directory apex/<module>/.
+# A grab of the module ROOT — bare name, .apex or .capex, under /system/apex,
+# a flattened partition's apex dir, or /apex — is therefore resolved to, in
+# order: the exact path as written, the .apex sibling file, the .capex
+# sibling file, then the flattened directory. A packed file keeps its real
+# suffix at the destination (section 8 reports the landed path to bedrock,
+# which adopts it in place of the declared one). The one form that still
+# cannot resolve on a packed image is a path INSIDE a module
+# (/apex/<module>/bin/dex2oat): that lives inside the packed payload
+# (apex_payload.img), so it resolves only where the module is flattened in
+# the image; on packed images the error says to grab the module instead.
 SYSTEM_DEVICE_ROOT=0
 if [ -n "${RAWFILE[system]:-}" ] && fs_isdir system "system"; then
   SYSTEM_DEVICE_ROOT=1
@@ -708,7 +728,8 @@ resolve_candidates(){
       /system/*)            printf 'system\tsystem/%s\n'                         "${f#/system/}" ;;
       /system_ext/*)        printf 'system_ext\t%s\nsystem\tsystem/system_ext/%s\n' "${f#/system_ext/}" "${f#/system_ext/}" ;;
       /product/*)           printf 'product\t%s\nsystem\tsystem/product/%s\n'    "${f#/product/}"            "${f#/product/}" ;;
-      /vendor/*)            printf 'vendor\t%s\nsystem\tsystem/vendor/%s\n'      "${f#/vendor/}"             "${f#/vendor/}" ;;
+      /vendor/*)            printf 'vendor\t%s\nsystem\tsystem/vendor/%s\n'      "${f#/vendor/}"             "${f#/vendor/}"             ;;
+      /apex/*)              printf 'system\tsystem/apex/%s\nsystem\tsystem/system_ext/apex/%s\nsystem\tsystem/product/apex/%s\nsystem\tsystem/vendor/apex/%s\nsystem_ext\tapex/%s\nproduct\tapex/%s\nvendor\tapex/%s\n' "${f#/apex/}" "${f#/apex/}" "${f#/apex/}" "${f#/apex/}" "${f#/apex/}" "${f#/apex/}" "${f#/apex/}" ;;
       /)                    printf 'system\tsystem\n' ;;
       *) return 1 ;;
     esac
@@ -721,16 +742,29 @@ resolve_candidates(){
       /system/*)            printf 'system\t%s\n'                            "${f#/system/}" ;;
       /system_ext/*)        printf 'system_ext\t%s\nsystem\tsystem_ext/%s\n' "${f#/system_ext/}" "${f#/system_ext/}" ;;
       /product/*)           printf 'product\t%s\nsystem\tproduct/%s\n'       "${f#/product/}"     "${f#/product/}" ;;
-      /vendor/*)            printf 'vendor\t%s\nsystem\tvendor/%s\n'         "${f#/vendor/}"      "${f#/vendor/}" ;;
+      /vendor/*)            printf 'vendor\t%s\nsystem\tvendor/%s\n'             "${f#/vendor/}"             "${f#/vendor/}"             ;;
+      /apex/*)              printf 'system\tapex/%s\nsystem_ext\tapex/%s\nproduct\tapex/%s\nvendor\tapex/%s\n' "${f#/apex/}" "${f#/apex/}" "${f#/apex/}" "${f#/apex/}" ;;
       /)                    printf 'system\t.\n' ;;
       *) return 1 ;;
     esac
   fi
 }
 
+CANDS=()
+TRIED=""
+while IFS=$'\t' read -r MK REL; do
+  [ -n "$MK" ] || continue
+  CANDS+=("$MK"$'\t'"$REL")
+  [ -n "$TRIED" ] && TRIED="$TRIED, "
+  TRIED="$TRIED$MK.img:${REL:-/}"
+done < <(resolve_candidates "$GRAB_FROM" || true)
+
 SRC_BASE=""
 SRC_REL=""
-while IFS=$'\t' read -r MK REL; do
+EFF_MODE="$GRAB_MODE"
+EFF_TO="$GRAB_TO"
+for cand in "${CANDS[@]}"; do
+  IFS=$'\t' read -r MK REL <<< "$cand"
   [ -n "${RAWFILE[$MK]:-}" ] || continue
   if fs_has "$MK" "$REL"; then
     # a tree grab must land on a real directory: an image-root compatibility
@@ -740,14 +774,97 @@ while IFS=$'\t' read -r MK REL; do
       SRC_BASE="$MK"; SRC_REL="$REL"; break
     fi
   fi
-done < <(resolve_candidates "$GRAB_FROM")
+done
+
+# ---- APEX module fallback (see the section-5 comment) ----
+if [ -z "$SRC_BASE" ]; then
+  APEX_MODULE=""
+  APEX_FROM_BASE=""
+  case "$GRAB_FROM" in
+    */apex/*)
+      _apex_rest="${GRAB_FROM##*/apex/}"
+      case "$_apex_rest" in
+        */*) : ;;   # inside a module: only real on flattened builds (tried above)
+        *)
+          APEX_FROM_BASE="$_apex_rest"
+          APEX_MODULE="${_apex_rest%.apex}"
+          APEX_MODULE="${APEX_MODULE%.capex}"
+          ;;
+      esac
+      ;;
+  esac
+  if [ -n "$APEX_MODULE" ] && [ "$GRAB_MODE" != "apk" ]; then
+    for _suffix in .apex .capex ""; do
+      [ -n "$SRC_BASE" ] && break
+      for cand in "${CANDS[@]}"; do
+        IFS=$'\t' read -r MK REL <<< "$cand"
+        [ -n "${RAWFILE[$MK]:-}" ] || continue
+        case "$REL" in
+          */*) _vrel="${REL%/*}/$APEX_MODULE$_suffix" ;;
+          *)   _vrel="$APEX_MODULE$_suffix" ;;
+        esac
+        [ -n "$TRIED" ] && TRIED="$TRIED, "
+        TRIED="$TRIED$MK.img:$_vrel"
+        if [ -n "$_suffix" ]; then
+          # the packaged module file. Include/exclude filters describe the
+          # *expanded* module, so they cannot be honoured against the packed
+          # file — a filtered tree grab falls through to the flattened form.
+          if [ -n "$GRAB_INCLUDE$GRAB_EXCLUDE" ] && [ "$GRAB_MODE" = "tree" ]; then continue; fi
+          if fs_has "$MK" "$_vrel" && ! fs_isdir "$MK" "$_vrel"; then
+            SRC_BASE="$MK"; SRC_REL="$_vrel"; EFF_MODE=file; break
+          fi
+        else
+          # the flattened module directory (or a bare-name request in file
+          # mode, which is a package bug either way and stays unresolved)
+          if { [ "$GRAB_MODE" = "tree" ] || [ "$APEX_FROM_BASE" != "$APEX_MODULE" ]; } \
+             && fs_has "$MK" "$_vrel" && fs_isdir "$MK" "$_vrel"; then
+            SRC_BASE="$MK"; SRC_REL="$_vrel"; EFF_MODE=tree; break
+          fi
+        fi
+      done
+    done
+  fi
+  if [ -n "$SRC_BASE" ]; then
+    say "$GRAB_FROM is an APEX module mount point: the image packs it as $SRC_REL in $SRC_BASE.img; grabbing the packaged module"
+    # keep the destination's real suffix when `to` mirrors `from`
+    # (.apex requested, .capex shipped — or the bare mount point): a packed
+    # APEX renamed to the wrong suffix is one apexd will not activate.
+    _to_base="$(basename "$GRAB_TO")"
+    case "$_to_base" in
+      "$APEX_FROM_BASE"|"$APEX_MODULE"|"$APEX_MODULE.apex"|"$APEX_MODULE.capex")
+        _to_dir="$(dirname "$GRAB_TO")"
+        if [ "$_to_dir" = "." ]; then EFF_TO="$(basename "$SRC_REL")"
+        else EFF_TO="$_to_dir/$(basename "$SRC_REL")"; fi
+        ;;
+    esac
+  fi
+fi
 
 if [ -z "$SRC_BASE" ]; then
+  _hint=""
+  case "$GRAB_FROM" in
+    */apex/*)
+      _apex_rest="${GRAB_FROM##*/apex/}"
+      case "$_apex_rest" in
+        */*)
+          _mod="${_apex_rest%%/*}"
+          _mod="${_mod%.apex}"; _mod="${_mod%.capex}"
+          _hint=" — $_apex_rest is inside the $_mod APEX payload: the image packs that module as a file under an apex directory and apexd mounts it at /apex/$_mod at runtime, so paths inside it do not exist in the image; grab the module file or its apex directory instead"
+          ;;
+        *)
+          _hint=" — for an APEX module this looked for the flattened directory and the .apex/.capex packaged files in every apex directory; a bare module name is a runtime mount point, not an image path"
+          if [ -n "$GRAB_INCLUDE$GRAB_EXCLUDE" ] && [ "$GRAB_MODE" = "tree" ]; then
+            _hint="$_hint (include/exclude filters describe the expanded module, so they cannot be matched against the packed file — grab the module file unfiltered, or the flattened directory)"
+          fi
+          ;;
+      esac
+      ;;
+  esac
   if [ "$ARG_OPTIONAL" = "true" ]; then
-    say "optional grab: $GRAB_FROM not present in GSI for Android $ANDROID_VERSION; skipping"
+    say "optional grab: $GRAB_FROM not present in GSI for Android $ANDROID_VERSION; skipping$_hint"
     exit 0
   fi
-  die "path not found in the GSI: $GRAB_FROM (Android $ANDROID_VERSION)"
+  die "path not found in the GSI: $GRAB_FROM (Android $ANDROID_VERSION) (tried: ${TRIED:-no candidates for this path})$_hint"
 fi
 say "grabbing $GRAB_FROM (from $SRC_BASE.img: ${SRC_REL:-/}, ${IBACKEND[$SRC_BASE]})"
 
@@ -808,9 +925,9 @@ prune_tree(){ # TREE INCLUDE EXCLUDE
 
 # ------------------------------------------------------------------ 7. extract
 TMP_OUT_DIR=""
-OUT_PATH="$OUT$GRAB_TO"
+OUT_PATH="$OUT$EFF_TO"
 NEW=""
-case "$GRAB_MODE" in
+case "$EFF_MODE" in
   file|apk)
     # A single-file grab may be asked for a different *name* than the source file
     # (bedrock's /data diversion names every payload g<N>-<basename>), so extract
@@ -848,8 +965,14 @@ esac
 # make_ext4fs/mkfs.erofs actually apply. Without this an unprivileged extraction
 # silently turns root:shell into the build user — or worse, into 0:0.
 if [ -n "$GRAB_META" ]; then
+  # report where the output actually landed, relative to $OUT: resolution may
+  # have landed it elsewhere than the declared GRAB_TO (an APEX module mount
+  # point resolves to the packaged .apex/.capex file, suffix and all).
+  # bedrock adopts this path when the declared one does not exist; the meta
+  # parser skips #-lines, so older bedrock versions simply ignore it.
+  printf '# bedrock-output: %s\n' "$EFF_TO" > "$GRAB_META" || true
   meta=""
-  if [ "$GRAB_MODE" = "tree" ]; then
+  if [ "$EFF_MODE" = "tree" ]; then
     meta="$(fs_meta "$SRC_BASE" "$SRC_REL" "$NEW")" || meta=""
   else
     # one file (possibly renamed by GRAB_TO): the image says what it is
