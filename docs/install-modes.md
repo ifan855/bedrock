@@ -17,12 +17,17 @@ Launcher, Settings, the GMS priv-apps from `google-*`.
 
 ## oneshot and lazily_tracked — on /data
 
-These are **not** baked into the image. `bedrock build` diverts them out of the
-staging tree into a `data-apps` payload next to the image, and the **flasher
-installs them onto /data** (`adb install`) after the new system boots — see
-docs/flasher.md. Rationale: these are apps where user choice is fine (WebView,
-Gapps packages, microG); installing them on /data means the system package
-manager can uninstall them like ordinary apps.
+These are **not** installed as system apps from the image. `bedrock build`
+diverts them out of the staging tree, bundles the APKs into the image under
+`/system/etc/bedrock/data-apps/` (with `manifest.tsv`), and ships a
+first-boot init seeder (`/system/etc/init/bedrock-seed-apps.rc`) that
+installs them onto /data at `sys.boot_completed`. The **flasher does not
+install them** — it only writes the image; the seeder is the single install
+path, identical for a bedrock-flashed image and a manual
+`fastboot flash`.
+Rationale: these are apps where user choice is fine (WebView, Gapps
+packages, microG); installing them on /data means the system package manager
+can uninstall them like ordinary apps.
 
 ### Live installs (no image needed)
 
@@ -39,15 +44,20 @@ install them directly (`pm install -r` on-device, `adb install -r` from a PC):
   running image's, only the apps changed — they install live, no image.
 - **mixed plan** (apps + a real system change): the apps install live **first**,
   then the image is composed. Rows for apps that installed live are removed
-  from the manifest, so the flasher does not install them a second time; rows
-  for failed installs stay in the manifest and are retried by the next
-  image build + flash.
+  from the manifest, so the image's first-boot seeder does not install them
+  a second time; rows for failed installs stay in the manifest, are bundled
+  into the image, and the seeder installs them on first boot.
 
 `bedrock build --no-live-apks` forces the image-only path. Without a reachable
-device nothing changes: apps are staged next to the image for the flasher.
-Installed apps are recorded in `/data/bedrock/db/data-apps.json` (best effort,
-needs `adb root` from a PC) so `bedrock plan` can drop lazily_tracked entries
-the user uninstalled.
+device nothing changes: apps are bundled into the image for its seeder (and
+staged next to the image with their manifest).
+Installed apps are recorded in `/data/bedrock/db/data-apps.json` — **on the
+device** (best effort from a PC, needs `adb root`). Live installs record the
+rows they installed. For seeder-installed apps, the seeder's record
+(`/data/bedrock/db/seeded-apps`) plus the in-image manifest let
+`bedrock init` — and PC bedrock over adb, as a fallback — reconstruct the
+same rows. `bedrock plan` reads the db (locally on-device, over adb from a
+PC) to drop lazily_tracked entries the user uninstalled.
 
 - `oneshot`: installed once, not tracked. If the user removes it, bedrock does
   not know and does not reinstall it on the next image.
@@ -77,8 +87,9 @@ from      = "/system/priv-app/SomeApp/SomeApp.apk"
 to        = "SomeApp.apk"
 ```
 
-The `to` name is what the flasher installs; the payload is staged under
-`<image>.data-apps/<package>/` with a `manifest.jsonl` entry.
+The `to` name is the bundled file name; the payload is staged under
+`<image>.data-apps/<package>/` with a `manifest.jsonl` entry (and bundled
+into the image under `/system/etc/bedrock/data-apps/` for the seeder).
 
 ## Which packages use what (this repo)
 

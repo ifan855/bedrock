@@ -6,10 +6,12 @@
 #   2. detects the update mechanism: A/B (inactive slot) vs A-only (stage + fastboot)
 #   3. checks bootloader state: locked + downgrade (or unknown-version flash) = refuse
 #   4. verifies the target partition layout (system, flattened system_ext/product)
-#   5. reboots, waits for boot_completed, then installs oneshot / lazily_tracked
-#      APKs onto /data with `pm install` (adb install) and records them in
-#      /data/bedrock/db/data-apps.json — bedrock never puts those in system.img
-#   6. runs `bedrock init` on-device to seed /data/bedrock state
+#   5. reboots, waits for boot_completed, and runs `bedrock init` on-device
+#      to seed /data/bedrock state from the image. It deliberately does NOT
+#      install /data apps: the image bundles them under
+#      /system/etc/bedrock/data-apps/ and its own first-boot init seeder
+#      installs them onto /data (see docs/install-modes.md). Installing them
+#      here as well would race/duplicate the seeder for no benefit.
 #
 # Every destructive command goes through run(); --dry-run prints instead of doing.
 # Exit codes: 0 ok | 1 generic | 4 flash failure.
@@ -25,7 +27,7 @@ fi
 HISTORY="$BEDROCK_HOME/history.json"
 mkdir -p "$BEDROCK_HOME"
 
-IMAGE="" META="" DRY_RUN=0 FORCE=0 RECOVERY=0 NO_REBOOT=0 NO_DATA_APPS=0
+IMAGE="" META="" DRY_RUN=0 FORCE=0 RECOVERY=0 NO_REBOOT=0
 SLOT="" BOOT_TIMEOUT=300
 
 die(){ printf 'bedrock-flash: error: %s\n' "$*" >&2; exit "$EX_FLASH"; }
@@ -36,14 +38,13 @@ say(){ printf 'bedrock-flash: %s\n' "$*" >&2; }
 usage(){
   cat <<'EOF'
 bedrock-flash [--dry-run] [--slot a|b|other] [--recovery] [--force]
-              [--no-reboot] [--no-data-apps] [--boot-timeout SECS] IMAGE
+              [--no-reboot] [--boot-timeout SECS] IMAGE
 
   --dry-run         show exactly what would be written; write nothing
   --slot            explicit target slot (A/B); "other" = inactive slot
   --recovery        stage the image and reboot into recovery (A-only)
   --force           proceed where the flasher would refuse (locked bootloader)
   --no-reboot       do not reboot after flashing
-  --no-data-apps    skip the /data APK install phase
   --boot-timeout    seconds to wait for boot_completed (default 300)
 EOF
 }
@@ -65,7 +66,6 @@ while [ $# -gt 0 ]; do
     --force) FORCE=1 ;;
     --recovery) RECOVERY=1 ;;
     --no-reboot) NO_REBOOT=1 ;;
-    --no-data-apps) NO_DATA_APPS=1 ;;
     --slot) SLOT="${2:?--slot needs a value}"; shift ;;
     --boot-timeout) BOOT_TIMEOUT="${2:?--boot-timeout needs seconds}"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -84,18 +84,18 @@ done
 IMG_SHA="$(sha256sum "$IMAGE" | awk '{print $1}')"
 IMG_VER=""
 IMG_FMT=""
-declare -a DATA_APPS=()
+# Count only, for history: the flasher does not install /data apps (the
+# image's first-boot seeder does), so the manifest rows are not needed here.
+DATA_APPS_COUNT=0
 if [ -n "$META" ]; then
   say "build metadata: $META"
   WANT_SHA="$(jq -r '.image_sha256 // ""' "$META")"
   IMG_VER="$(jq -r '.android_version // ""' "$META")"
   IMG_FMT="$(jq -r '.format // ""' "$META")"
+  DATA_APPS_COUNT="$(jq -r '.data_apps | length' "$META" 2>/dev/null || printf 0)"
   if [ -n "$WANT_SHA" ] && [ "$WANT_SHA" != "$IMG_SHA" ]; then
     die "image hash mismatch: metadata says $WANT_SHA, file is $IMG_SHA. A corrupted transfer is refused, not flashed."
   fi
-  while IFS= read -r row; do
-    if [ -n "$row" ]; then DATA_APPS+=("$row"); fi
-  done < <(jq -c '.data_apps[]?' "$META" 2>/dev/null)
 else
   warn "no build metadata found next to the image; hash and version checks are best-effort"
 fi
@@ -253,63 +253,36 @@ else
   fi
 fi
 
-# ---------------------------------------- 6. /data phase: oneshot/lazily_tracked
-# bedrock never bakes oneshot / lazily_tracked APKs into system.img; the
-# flasher installs them onto /data after the new system boots. tracked APKs
-# are in the image and are NOT installed here.
-install_data_apps(){
-  if [ "$NO_DATA_APPS" = 1 ]; then say "skipping /data app install (--no-data-apps)"; return 0; fi
-  [ "${#DATA_APPS[@]}" -gt 0 ] || { say "no /data apps in this build"; return 0; }
-  wait_boot
+# ---------------------------------------- 6. post-flash init
+# NOTE: no /data-app install phase here. oneshot/lazily_tracked APKs are
+# bundled in the image under /system/etc/bedrock/data-apps/ and installed
+# onto /data by the image's own first-boot seeder (bedrock-seed-apps.sh,
+# triggered from /system/etc/init/bedrock-seed-apps.rc at sys.boot_completed)
+# -- the same path a manual `fastboot flash` takes. The flasher installing
+# them again over adb only raced that seeder and duplicated its tracking.
+# Seed on-device bedrock state (plan + repos from the image) after every
+# flash that booted the new image. This is best-effort: images built without
+# the bedrock package have no /system/bin/bedrock to run, and the first-boot
+# bedrock-init.sh service seeds world+repos in POSIX sh regardless (the
+# seed-apps service likewise installs any bundled /data apps).
+run_ondevice_init(){
   [ "$DRY_RUN" = 1 ] && return 0
-  adb root >/dev/null 2>&1 || warn "adb root unavailable; /data app recording may be skipped (user build?)"
-  local row apkfile pkgmode pkgid apkpath installed=0
-  for row in "${DATA_APPS[@]}"; do
-    apkfile="$(printf '%s' "$row" | jq -r '.file // ""')"
-    pkgmode="$(printf '%s' "$row" | jq -r '.install_mode // ""')"
-    pkgid="$(printf '%s' "$row" | jq -r '.package_id // ""')"
-    # resolve apk path: relative to the meta dir or the artifacts dir
-    apkpath=""
-    for c in "$apkfile" "$(dirname "$META")/$apkfile" "${IMAGE}.data-apps/$(basename "$apkfile")"; do
-      if [ -n "$c" ] && [ -f "$c" ]; then apkpath="$c"; break; fi
-    done
-    if [ -z "$apkpath" ]; then
-      warn "APK for $pkgid not found ($apkfile); skipping"
-      continue
-    fi
-    case "$pkgmode" in
-      oneshot|lazily_tracked) ;;
-      *) continue ;;
-    esac
-    say "installing to /data: $pkgid ($pkgmode)"
-    if adb install -r "$apkpath" >/dev/null 2>&1; then
-      installed=$((installed + 1))
-    else
-      err "adb install failed for $pkgid — continuing (bedrock records it as failed)"
-    fi
-  done
-  # record what bedrock tracks in /data so on-device bedrock can manage it
-  if [ "$installed" -gt 0 ]; then
-    printf '%s\n' "$(printf '%s\n' "${DATA_APPS[@]}" | jq -s '[.[] | select(.install_mode == "oneshot" or .install_mode == "lazily_tracked")]')" \
-      > "$BEDROCK_HOME/data-apps.json"
-    if adb push "$BEDROCK_HOME/data-apps.json" /data/bedrock/db/data-apps.json >/dev/null 2>&1; then
-      say "recorded /data apps in /data/bedrock/db/data-apps.json"
-    else
-      warn "could not write /data/bedrock/db/data-apps.json (need adb root)"
-    fi
-    rm -f "$BEDROCK_HOME/data-apps.json"
+  if [ "$NO_REBOOT" = 1 ] || [ "$RECOVERY" = 1 ]; then
+    say "skipping on-device bedrock init (run 'bedrock init' on the device after it boots the new image)"
+    return 0
   fi
-  # seed on-device bedrock state (world + repos from the image)
-  adb shell /system/bin/bedrock init >/dev/null 2>&1 || warn "on-device bedrock init skipped"
+  wait_boot
+  adb shell /system/bin/bedrock init >/dev/null 2>&1 \
+    || warn "on-device bedrock init skipped (no /system/bin/bedrock, or bash/jq absent on device; first-boot init/seed-apps services in the image still seed state and install bundled /data apps)"
   return 0
 }
-install_data_apps
+run_ondevice_init
 
 # ------------------------------------------------------------- 7. history
 if command -v jq >/dev/null 2>&1 && [ -f "$HISTORY" ]; then
   tmp="$BEDROCK_HOME/history.$$.json"
   jq --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg img "$IMAGE" --arg sha "$IMG_SHA" \
-     --arg mode "$MODE" --arg slot "${TARGET_SLOT:-}" --argjson n "${#DATA_APPS[@]}" \
+     --arg mode "$MODE" --arg slot "${TARGET_SLOT:-}" --argjson n "${DATA_APPS_COUNT:-0}" \
      '.entries += [{id: (.entries | length + 1), ts: $ts, type: "flash",
                     image: $img, image_sha256: $sha, device_mode: $mode, slot: $slot, data_apps: $n}]' \
      "$HISTORY" > "$tmp" 2>/dev/null && mv -f "$tmp" "$HISTORY" || warn "history not updated"

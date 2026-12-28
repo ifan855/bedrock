@@ -106,6 +106,50 @@ world_get(){ # NAME -> {"version":..,"pinned":..} or ""
 world_names(){
   jq -r '.packages | keys[]' "$BEDROCK_WORLD" 2>/dev/null || true
 }
+# World entries carry an `explicit` flag. Entries the user selected
+# (`bedrock install`) are explicit:true -- they are the plan's intent and
+# the roots resolution starts from. Entries materialized into a seeded
+# (in-image) world because a build actually copied them in -- dependencies
+# of explicit packages -- are explicit:false: they record installed reality
+# and pin the version that was installed, but they are not independent
+# intent. Legacy entries without the flag are explicit (all worlds written
+# before this field existed were roots-only).
+world_explicit_names(){
+  jq -r '.packages | to_entries[] | select(.value.explicit != false) | .key' "$BEDROCK_WORLD" 2>/dev/null || true
+}
+# After removing packages: drop implicit entries that are no longer
+# reachable from any explicit root (e.g. `remove aosp-ui` on a device whose
+# world was adopted from an image should not leave aosp-systemui orphaned
+# in the plan forever). Best effort: if the remaining plan does not
+# resolve, the world is left unchanged for the user to inspect.
+_world_prune_implicit(){
+  local hasimplicit
+  hasimplicit="$(jq -r '[.packages | to_entries[] | select(.value.explicit == false)] | length' "$BEDROCK_WORLD" 2>/dev/null || printf 0)"
+  [ "$hasimplicit" != 0 ] || return 0
+  local roots=() name ver closure wjson removed="" n
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    ver="$(jq -r --arg n "$name" '.packages[$n].version // ""' "$BEDROCK_WORLD")"
+    roots+=("$name@$ver")
+  done < <(world_explicit_names)
+  [ ${#roots[@]} -gt 0 ] || return 0
+  closure="$(
+    R_EXPLICIT=()
+    _resolve_roots "${roots[@]}" >/dev/null 2>&1 || exit 1
+    printf '%s\n' "${R_ORDER[@]}"
+  )" || { warn "could not resolve the remaining plan; not pruning dependencies"; return 0; }
+  wjson="$(world_read)"
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    [ "$(jq -r --arg n "$n" 'if .packages[$n].explicit == null then "true" else .packages[$n].explicit end' <<< "$wjson")" = "false" ] || continue
+    printf '%s\n' "$closure" | grep -qxF "$n" && continue
+    wjson="$(jq --arg n "$n" 'del(.packages[$n])' <<< "$wjson")"
+    removed="${removed:+$removed }$n"
+  done < <(jq -r '.packages | keys[]' <<< "$wjson")
+  [ -n "$removed" ] || return 0
+  world_write "$wjson"
+  say "pruned dependencies no longer required: $removed"
+}
 
 # =========================================================== TOML subset parser
 # Supports exactly what .pkg / sources.toml / repo.toml need:
@@ -894,7 +938,7 @@ _pick_version(){ # META WANTVER FRAMEWORK -> version obj json
 }
 
 # ================================================================== resolver
-declare -gA R_VER=() R_META=() R_VISITING=()
+declare -gA R_VER=() R_META=() R_VISITING=() R_WORLD_PIN=()
 declare -ga R_ORDER=()
 declare -g R_FW=""
 declare -ga R_EXPLICIT=()
@@ -905,6 +949,13 @@ _resolver_visit(){ # NAME WANTVER REQUIRED_BY
   R_VISITING[$name]=1
   local meta
   meta="$(_pick_pkg_meta "$name")" || die "unknown package '$name' (required by '$by'); run bedrock search to see what your repos ship"
+  # A bare dependency (no exact @ver in the parent's depends) honours the
+  # version recorded in the world file. That is what makes a seeded
+  # installed-world -- roots plus explicit:false dependencies with their
+  # installed versions -- rebuild to the same closure instead of drifting
+  # to whatever is newest compatible today. Exact pins in `depends` still
+  # win over world pins.
+  [ -n "$want" ] || want="${R_WORLD_PIN[$name]:-}"
   local verobj ver
   verobj="$(_pick_version "$meta" "$want" "$R_FW")" \
     || die2 "no version of '$name' is compatible with framework '${R_FW:-unknown}' (repo: $(jq -r .repo <<< "$meta"))"
@@ -961,9 +1012,16 @@ _resolver_finish(){
 
 _resolve_roots(){ # ARGS: list of "name" or "name@ver"; R_EXPLICIT filled by caller
   _require_index
-  declare -gA R_VER=() R_META=() R_VISITING=()
+  declare -gA R_VER=() R_META=() R_VISITING=() R_WORLD_PIN=()
   declare -ga R_ORDER=()
   R_FW=""
+  # World-file version pins for bare dependencies (see _resolver_visit).
+  if [ -f "$BEDROCK_WORLD" ]; then
+    local _wn _wv
+    while IFS=$'\t' read -r _wn _wv; do
+      [ -n "$_wn" ] && [ -n "$_wv" ] && R_WORLD_PIN["$_wn"]="$_wv"
+    done < <(jq -r '.packages // {} | to_entries[] | [.key, (.value.version // "")] | @tsv' "$BEDROCK_WORLD" 2>/dev/null || true)
+  fi
   local spec name want
   for spec in "$@"; do
     if [[ "$spec" == *"@"* ]]; then name="${spec%@*}"; want="${spec#*@}"; else name="$spec"; want=""; fi
@@ -1166,14 +1224,16 @@ cmd_install(){
     _parse_spec "$spec"
     replacing["$_spec_name"]=1
   done
-  # resolve world (all stored versions are exact pins of the plan) + the new specs
+  # resolve world (explicit roots only -- implicit dependency entries in
+  # an adopted seeded world are version pins, not independent roots) +
+  # the new specs
   local roots=() name ver
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     [ -n "${replacing[$name]:-}" ] && continue
     ver="$(jq -r --arg n "$name" '.packages[$n].version // ""' "$BEDROCK_WORLD")"
     roots+=("$name@$ver")
-  done < <(world_names)
+  done < <(world_explicit_names)
   R_EXPLICIT=()
   for spec in "${specs[@]}"; do
     _parse_spec "$spec"
@@ -1187,7 +1247,7 @@ cmd_install(){
     _parse_spec "$spec"
     ver="${R_VER[$_spec_name]}"
     world_json="$(jq --arg n "$_spec_name" --arg v "$ver" \
-      '.packages[$n] = {version: $v, pinned: false}' <<< "$world_json")"
+      '.packages[$n] = {version: $v, pinned: false, explicit: true}' <<< "$world_json")"
   done
   world_write "$world_json"
   for spec in "${specs[@]}"; do
@@ -1204,13 +1264,17 @@ cmd_remove(){
     world_json="$(jq --arg n "$n" 'del(.packages[$n])' <<< "$world_json")"
   done
   world_write "$world_json"
+  # Dependencies recorded in an adopted seeded world that nothing explicit
+  # requires any more are pruned, so removing a root actually removes its
+  # exclusive dependencies from the plan.
+  _world_prune_implicit || true
   # honesty: show what the remaining plan now requires
   local roots=() name ver broken=0
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     ver="$(jq -r --arg n "$name" '.packages[$n].version // ""' "$BEDROCK_WORLD")"
     roots+=("$name@$ver")
-  done < <(world_names)
+  done < <(world_explicit_names)
   if [ ${#roots[@]} -gt 0 ]; then
     if ! ( R_EXPLICIT=(); _resolve_roots "${roots[@]}" ) 2>/dev/null; then
       warn "the remaining plan no longer resolves (a removed package was a dependency). bedrock plan will show the conflict."
@@ -1281,7 +1345,7 @@ cmd_upgrade(){
     [ -n "$rn" ] || continue
     rv="$(jq -r --arg n "$rn" '.packages[$rn].version // ""' <<< "$world_json")"
     roots+=("$rn@$rv")
-  done < <(jq -r '.packages | keys[]' <<< "$world_json")
+  done < <(jq -r '.packages | to_entries[] | select(.value.explicit != false) | .key' <<< "$world_json")
   R_EXPLICIT=()
   _resolve_roots "${roots[@]}"
   world_write "$world_json"
@@ -1307,7 +1371,7 @@ cmd_downgrade(){
     [ -n "$rn" ] || continue
     rv="$(jq -r --arg n "$rn" '.packages[$rn].version // ""' <<< "$world_json")"
     roots+=("$rn@$rv")
-  done < <(jq -r '.packages | keys[]' <<< "$world_json")
+  done < <(jq -r '.packages | to_entries[] | select(.value.explicit != false) | .key' <<< "$world_json")
   R_EXPLICIT=()
   _resolve_roots "${roots[@]}"
   world_write "$world_json"
@@ -1320,7 +1384,7 @@ cmd_pin(){
   _parse_spec "$spec"
   local cur; cur="$(jq -r --arg n "$_spec_name" '.packages[$n].version // ""' <<< "$world_json")"
   if [ -n "$_spec_ver" ]; then
-    world_json="$(jq --arg n "$_spec_name" --arg v "$_spec_ver" '.packages[$n] = {version: $v, pinned: true}' <<< "$world_json")"
+    world_json="$(jq --arg n "$_spec_name" --arg v "$_spec_ver" '.packages[$n] = {version: $v, pinned: true, explicit: true}' <<< "$world_json")"
   elif [ -n "$cur" ]; then
     world_json="$(jq --arg n "$_spec_name" '.packages[$n].pinned = true' <<< "$world_json")"
   else
@@ -1366,8 +1430,9 @@ cmd_list(){
       local n
       while IFS= read -r n; do
         [ -n "$n" ] || continue
-        printf '%s@%s%s\n' "$n" "$(jq -r --arg n "$n" '.packages[$n].version' "$BEDROCK_WORLD")" \
-          "$(jq -r --arg n "$n" 'if .packages[$n].pinned then "  [pinned]" else "" end' "$BEDROCK_WORLD")"
+        printf '%s@%s%s%s\n' "$n" "$(jq -r --arg n "$n" '.packages[$n].version' "$BEDROCK_WORLD")" \
+          "$(jq -r --arg n "$n" 'if .packages[$n].pinned then "  [pinned]" else "" end' "$BEDROCK_WORLD")" \
+          "$(jq -r --arg n "$n" 'if .packages[$n].explicit == false then "  (dependency)" else "" end' "$BEDROCK_WORLD")"
       done < <(world_names)
       ;;
     available)
@@ -1488,14 +1553,62 @@ cmd_rdepends(){
     | "\(.name) (repo: \(.repo))"' "$BEDROCK_TMP/index.json" | sort -u
 }
 # ==================================================================== plan
-# lazily_tracked apps the user uninstalled on-device are dropped from tracking
+# Rows for /data apps that the in-image first-boot seeder installed. The
+# seeder (/system/bin/bedrock-seed-apps.sh) records "pkg@ver" keys in
+# /data/bedrock/db/seeded-apps, and the image carries the metadata needed to
+# turn those keys back into tracking rows: /system/etc/bedrock/data-apps/
+# manifest.tsv (pkg, ver, package_id, file, install_mode). This matters when
+# the image was flashed without bedrock ever running `init` on the device
+# (plain `fastboot flash`, or a device without bash/jq): no live-install or
+# init wrote data-apps.json, so without this the app
+# would be installed on /data but invisible to bedrock's tracking.
+_seeded_data_apps_rows(){ # MANIFEST.TSV SEEDED-APPS -> JSON array
+  local manifest="$1" seeded="$2" tab rowsf key pkg ver pid fname mode
+  if [ ! -f "$manifest" ] || [ ! -f "$seeded" ]; then printf '[]'; return 0; fi
+  tab="$(printf '\t')"
+  rowsf="$BEDROCK_TMP/seeded-rows.$$.jsonl"; : > "$rowsf"
+  while IFS="$tab" read -r pkg ver pid fname mode; do
+    [ -n "$pkg" ] && [ -n "$pid" ] || continue
+    mode="${mode%$'\r'}"; fname="${fname%$'\r'}"
+    key="$pkg@$ver"
+    grep -qxF "$key" "$seeded" 2>/dev/null || continue
+    jq -cn --arg p "$pkg" --arg v "$ver" --arg f "/system/etc/bedrock/data-apps/$fname" \
+       --arg m "${mode:-lazily_tracked}" --arg id "$pid" \
+       '{package: $p, version: $v, file: $f, install_mode: $m, package_id: $id}' >> "$rowsf"
+  done < "$manifest"
+  if [ -s "$rowsf" ]; then jq -sc '.' "$rowsf"; else printf '[]'; fi
+  rm -f "$rowsf"
+  return 0
+}
+
+# lazily_tracked apps the user uninstalled on-device are dropped from tracking.
+# The tracking db (/data/bedrock/db/data-apps.json) lives on the DEVICE, not on
+# the PC that built the image: a PC reads it (and, when it is absent, the
+# seeded-apps record) over adb; on-device bedrock reads its own files and
+# asks PackageManager directly with `pm path`.
 _plan_drop_uninstalled(){
-  command -v adb >/dev/null 2>&1 || return 0
-  adb get-state >/dev/null 2>&1 || return 0
-  local db
-  db="$(adb root >/dev/null 2>&1; adb shell cat /data/bedrock/db/data-apps.json 2>/dev/null | tr -d '\r')"
+  local db="" entry pid n wjson removed=0
+  local statedir="${BEDROCK_IMAGE_STATE_DIR:-/system/etc/bedrock}"
+  if [ "$_on_device" = 1 ]; then
+    [ -f "$BEDROCK_HOME/db/data-apps.json" ] && db="$(cat "$BEDROCK_HOME/db/data-apps.json" 2>/dev/null)"
+    if ! json_valid "$db" || [ "$(printf '%s' "$db" | jq 'length' 2>/dev/null || printf 0)" = 0 ]; then
+      db="$(_seeded_data_apps_rows "$statedir/data-apps/manifest.tsv" "$BEDROCK_HOME/db/seeded-apps")"
+    fi
+  else
+    command -v adb >/dev/null 2>&1 || return 0
+    adb get-state >/dev/null 2>&1 || return 0
+    db="$(adb root >/dev/null 2>&1; adb shell cat /data/bedrock/db/data-apps.json 2>/dev/null | tr -d '\r')"
+    if ! json_valid "$db" || [ "$(printf '%s' "$db" | jq 'length' 2>/dev/null || printf 0)" = 0 ]; then
+      # No init-written db (e.g. the image was flashed by hand): fall back
+      # to what the in-image seeder recorded on the device.
+      local mf="$BEDROCK_TMP/seeded-manifest.$$.tsv" sf="$BEDROCK_TMP/seeded-apps.$$.txt"
+      adb shell cat /data/bedrock/db/seeded-apps 2>/dev/null | tr -d '\r' > "$sf" || true
+      adb shell cat /system/etc/bedrock/data-apps/manifest.tsv 2>/dev/null | tr -d '\r' > "$mf" || true
+      db="$(_seeded_data_apps_rows "$mf" "$sf")"
+      rm -f "$mf" "$sf"
+    fi
+  fi
   json_valid "$db" || return 0
-  local n removed=0 entry pid wjson
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     [ "$(printf '%s' "$entry" | jq -r '.install_mode')" = "lazily_tracked" ] || continue
@@ -1503,7 +1616,13 @@ _plan_drop_uninstalled(){
     n="$(printf '%s' "$entry" | jq -r '.package // ""')"
     [ -n "$pid" ] && [ -n "$n" ] || continue
     [ -n "$(world_get "$n")" ] || continue
-    if [ -z "$(adb shell pm path "$pid" 2>/dev/null | tr -d '\r')" ]; then
+    local pmpath=""
+    if [ "$_on_device" = 1 ]; then
+      pmpath="$(pm path "$pid" 2>/dev/null | tr -d '\r')"
+    else
+      pmpath="$(adb shell pm path "$pid" 2>/dev/null | tr -d '\r')"
+    fi
+    if [ -z "$pmpath" ]; then
       wjson="$(world_read)"
       world_write "$(jq --arg n "$n" 'del(.packages[$n])' <<< "$wjson")"
       removed=$((removed + 1))
@@ -1519,13 +1638,13 @@ cmd_plan(){
     [ -n "$name" ] || continue
     ver="$(jq -r --arg n "$name" '.packages[$n].version // ""' "$BEDROCK_WORLD")"
     roots+=("$name@$ver")
-  done < <(world_names)
+  done < <(world_explicit_names)
   [ ${#roots[@]} -gt 0 ] || die "plan is empty. Install something: bedrock install android@18 aosp-ui@18"
   R_EXPLICIT=()
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     R_EXPLICIT+=("$name")
-  done < <(world_names)
+  done < <(world_explicit_names)
   _resolve_roots "${roots[@]}"
   _plan_to_json
   _plan_drop_uninstalled || true
@@ -1794,13 +1913,17 @@ _bedrock_fetch(){ # KIND URL SHA OUTDIR DEST IS_APK
 # the device itself, `adb install` from a PC. An app-only plan therefore skips
 # image composition entirely; a mixed plan live-installs first and composes
 # the image afterwards. Rows left in the manifest failed and are retried by
-# the flasher after the next image build + flash.
+# the image's first-boot seeder after the next image build + flash.
 #
 # "System unchanged" is decided by a content signature: every build seeds
 # /system/etc/bedrock/sys-signature (a hash over the plan's system-side
 # packages). When the plan's signature equals the running image's, the system
 # side is identical — apps update live and no image is composed.
 _plan_sys_signature(){ # PLAN.JSON -> sha256 over the system-side packages
+  # The plan is the whole input: if the user selected the `bedrock` package
+  # it is a system-side package here and its version is in the signature;
+  # if they did not, no bedrock binary is in the image (only the seeded
+  # configuration snapshot is), so there is nothing extra to sign for.
   jq -r '[.packages[]
     | select((.grabs | length) > 0)
     | select([.grabs[] | ((.install_mode // "") | select(. != "oneshot" and . != "lazily_tracked"))] | length > 0)
@@ -1943,18 +2066,22 @@ cmd_build(){
     [ -n "$name" ] || continue
     ver="$(jq -r --arg n "$name" '.packages[$n].version // ""' "$BEDROCK_WORLD")"
     roots+=("$name@$ver")
-  done < <(world_names)
+  done < <(world_explicit_names)
   [ ${#roots[@]} -gt 0 ] || die "plan is empty; nothing to build"
   R_EXPLICIT=()
-  while IFS= read -r name; do [ -n "$name" ] || continue; R_EXPLICIT+=("$name"); done < <(world_names)
+  while IFS= read -r name; do [ -n "$name" ] || continue; R_EXPLICIT+=("$name"); done < <(world_explicit_names)
   _resolve_roots "${roots[@]}"
   _plan_to_json
 
-  local TS S TREE DIV DATAAPPS SYS_PRODUCED=0 LIVE_ONLY=0 live_rows='[]'
+  local TS S TREE DIV DATAAPPS SYS_PRODUCED=0 LIVE_ONLY=0 live_rows='[]' INSTALLED_WORLD
   TS="$(date +%Y%m%d-%H%M%S)"
   S="$BEDROCK_STAGING/build-$TS"
   TREE="$S/tree"; DIV="$S/diverted"; DATAAPPS="$S/data-apps"
+  INSTALLED_WORLD="$S/installed-world.json"
   mkdir -p "$TREE" "$DIV" "$DATAAPPS"
+  # The installed world is built up gradually below, one entry per package
+  # as it is actually copied into the staging tree (see the grab loop).
+  printf '{"schema":1,"packages":{}}\n' > "$INSTALLED_WORLD"
   # A grabber is the only thing that sees the source's own metadata, so it may
   # declare ownership/mode/caps for what it produced (see _grab_meta_note).
   local GRABMETA="$BEDROCK_TMP/grabmeta"
@@ -2141,6 +2268,26 @@ cmd_build(){
     fi
     _merge_pkg_tree "$PKGROOT" "$TREE" "$pkgname" "$pkg_overrides"
     rm -rf "$PKGROOT"
+    # Record installed reality, gradually, as each package is copied in.
+    # The builder's world holds only explicit roots (intent); the world
+    # seeded into the image must reflect what this image actually contains:
+    # every resolved package -- dependencies included -- that produced
+    # output, or a metapackage (no grabs of its own; its content is its
+    # deps). A package whose grabs are all optional and matched nothing
+    # produced no files and is deliberately NOT recorded: the image does
+    # not contain it, so its world must not claim it. Diverted /data
+    # packages count (they are bundled in the image for the seeder, and
+    # live-installed ones are recorded in the tracking db).
+    if [ "$ngrab" = 0 ] || [ "$pkg_produced" = 1 ]; then
+      local _iw_explicit=false _iw_pinned=false
+      if [ -n "$(world_get "$pkgname")" ]; then
+        _iw_explicit=true
+        _iw_pinned="$(jq -r --arg n "$pkgname" '.packages[$n].pinned // false' "$BEDROCK_WORLD")"
+      fi
+      jq --arg n "$pkgname" --arg v "$pkgver" --argjson e "$_iw_explicit" --argjson p "$_iw_pinned" \
+         '.packages[$n] = {version: $v, pinned: $p, explicit: $e}' "$INSTALLED_WORLD" > "$INSTALLED_WORLD.tmp" \
+        && mv -f "$INSTALLED_WORLD.tmp" "$INSTALLED_WORLD"
+    fi
     i=$((i + 1))
   done
 
@@ -2224,12 +2371,21 @@ cmd_build(){
   # and seeds them into /data once on boot without overwriting later updates.
   _seed_data_apps "$TREE" "$DATAAPPS"
 
+  # ---- seed on-device bedrock state into the image
+  # Unconditional: the configuration snapshot (world, sys-signature,
+  # repos.toml, grabbers, first-boot scripts) is copied into every composed
+  # image whether or not the bedrock package was selected. (The bedrock
+  # binary itself is package content -- see _seed_image_state.)
+  # Before labeling, deliberately: everything seeded here must get an
+  # fs_config entry and, where the image's file_contexts provide one, a
+  # SELinux label like any other file. Seeding after _label_and_fsconfig
+  # shipped these paths with builder-side defaults and no fs_config record
+  # for verify/image builders to apply.
+  _seed_image_state "$TREE" "$plan_sys_sig" "$INSTALLED_WORLD"
+
   # ---- labeling + fs_config
   local fsconfig="$S/fs_config"
   _label_and_fsconfig "$TREE" "$fsconfig"
-
-  # ---- seed on-device bedrock state into the image
-  _seed_image_state "$TREE" "$plan_sys_sig"
 
   # ---- assemble the image
   local img="$S/system.img" ctx
@@ -2254,18 +2410,21 @@ cmd_build(){
      --arg sha "$sha" --arg fmt "$_BUILT_FORMAT" --arg fw "${R_FW:-none}" \
      --argjson data_apps "$data_apps" --argjson plan "$(jq -c '.' "$BEDROCK_TMP/plan.json")" \
      --arg world "$(cat "$BEDROCK_WORLD")" \
+     --arg installed_world "$(cat "$INSTALLED_WORLD" 2>/dev/null || printf '{"schema":1,"packages":{}}')" \
      --argjson identity "${_IDENTITY_JSON:-null}" --argjson signing "${_SIGNING_JSON:-null}" \
      --argjson privapp "${_PRIVAPP_JSON:-null}" \
      --argjson fsc_entries "${_FSC_ENTRIES:-0}" --arg fsc_sha "$fsc_sha" \
      --argjson fsc_trusted "$([ "${_FSC_TRUSTED:-0}" = 1 ] && printf true || printf false)" \
      --argjson fsc_caps "${_FSC_CAPS:-0}" --argjson fsc_declared "${_FSC_DECLARED:-0}" \
+     --arg builder_version "$BEDROCK_VERSION" \
      '{build_id: $id, created: $created, image: "system.img", image_sha256: $sha,
        format: $fmt, android_version: $fw, data_apps: $data_apps,
+       builder_version: $builder_version,
        identity: $identity, signing: $signing, privapp: $privapp,
        fs_config: {entries: $fsc_entries, sha256: $fsc_sha,
                    ownership_preserved: $fsc_trusted, files_with_capabilities: $fsc_caps,
                    declared_by_grabber: $fsc_declared},
-       world_snapshot: ($world | fromjson), plan: $plan}' > "$meta"
+       world_snapshot: ($world | fromjson), installed_world: ($installed_world | fromjson), plan: $plan}' > "$meta"
 
   if [ -n "$outfile" ]; then
     mkdir -p "$(dirname "$outfile")"
@@ -2521,21 +2680,112 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
   return 0
 }
 
-_seed_image_state(){ # TREE SYS_SIGNATURE — writes /system/etc/bedrock/{world,sys-signature,repos.toml,grabbers}
-  local tree="$1" syssig="${2:-}" rname rurl
+# First-boot seeding that needs neither bash nor jq (a stock GSI has
+# /system/bin/sh only; full on-device bedrock needs bash+jq installed on the
+# device by other means). This POSIX-sh service copies the seeded world into
+# /data/bedrock when /data has no plan yet (or only the empty default), and
+# registers seeded repos when repos.json is empty. It runs at
+# sys.boot_completed, so a *manual* `fastboot flash` gets the same bootstrap
+# as a bedrock-flash. cmd_init (full bedrock) does the same job robustly
+# and additionally adopts the plan with --force / records seeded /data apps.
+_seed_firstboot_init(){ # TREE
+  local tree="$1"
+  local bindir="$tree/system/bin" initdir="$tree/system/etc/init"
+  mkdir -p "$bindir" "$initdir"
+  cat > "$bindir/bedrock-init.sh" <<'EOF'
+#!/system/bin/sh
+# Seed /data/bedrock from the in-image state (first boot after flashing).
+# POSIX sh on purpose: the full bedrock binary needs bash+jq, which a stock
+# GSI may not ship. Adopt the image plan only when /data has none (missing
+# or the empty default); a non-empty /data plan is the user's authoritative
+# intent. `--force` adopts the image plan regardless.
+IMG=/system/etc/bedrock
+STATE=/data/bedrock
+mkdir -p "$STATE/db" 2>/dev/null || exit 0
+
+adopt=0
+[ "$1" = "--force" ] && adopt=1
+if [ -f "$IMG/world" ]; then
+  if [ ! -f "$STATE/world" ]; then
+    adopt=1
+  elif grep -Eq '"packages"[[:space:]]*:[[:space:]]*\{[[:space:]]*\}' "$STATE/world" 2>/dev/null; then
+    adopt=1
+  fi
+  if [ "$adopt" = 1 ]; then
+    cp "$IMG/world" "$STATE/world.tmp.$$" 2>/dev/null && mv "$STATE/world.tmp.$$" "$STATE/world" 2>/dev/null || true
+  fi
+fi
+
+if [ -f "$IMG/repos.toml" ]; then
+  [ -f "$STATE/repos.json" ] || printf '[]\n' > "$STATE/repos.json"
+  if grep -Eq '^[[:space:]]*\[[[:space:]]*\][[:space:]]*$' "$STATE/repos.json" 2>/dev/null; then
+    entries="$(sed -n 's/^name *= *"\([^"]*\)".*/\1\tNAME/p; s/^priority *= *\([0-9][0-9]*\).*/\1\tPRIO/p; s/^url *= *"\([^"]*\)".*/\1\tURL/p' "$IMG/repos.toml" \
+      | awk -F'\t' '
+        function esc(s){ gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
+        $2=="NAME" { n=$1 }
+        $2=="PRIO" { p=$1 }
+        $2=="URL"  { if (p=="") p=100; printf "{\"name\":\"%s\",\"url\":\"%s\",\"priority\":%s,\"key\":\"\",\"last_sync\":null}\n", esc(n), esc($1), p; n=""; p="" }
+      ')"
+    if [ -n "$entries" ]; then
+      printf '[%s]\n' "$(printf '%s\n' "$entries" | awk '{printf "%s%s", sep, $0; sep=","}')" > "$STATE/repos.json.tmp.$$" \
+        && mv "$STATE/repos.json.tmp.$$" "$STATE/repos.json" 2>/dev/null || true
+    fi
+  fi
+fi
+exit 0
+EOF
+  chmod 0755 "$bindir/bedrock-init.sh"
+  cat > "$initdir/bedrock-init.rc" <<'EOF'
+on property:sys.boot_completed=1
+    start bedrock_init
+
+service bedrock_init /system/bin/sh /system/bin/bedrock-init.sh
+    user root
+    group root
+    oneshot
+    disabled
+EOF
+  chmod 0644 "$initdir/bedrock-init.rc"
+}
+
+_seed_image_state(){ # TREE SYS_SIGNATURE [INSTALLED_WORLD] — writes /system/etc/bedrock/{world,sys-signature,repos.toml,grabbers}
+  local tree="$1" syssig="${2:-}" instworld="${3:-}" rname rurl rprio
   local d="$tree/system/etc/bedrock"
   mkdir -p "$d/grabbers"
-  cp -f "$BEDROCK_WORLD" "$d/world"
+  # The seeded world is installed reality (full resolved closure as copied
+  # in during the build, dependencies included), not the builder's
+  # roots-only intent world. Fall back to the builder world when no
+  # installed-world was recorded (e.g. a build that never got that far).
+  if [ -n "$instworld" ] && [ -f "$instworld" ] && json_valid "$(cat "$instworld")"; then
+    cp -f "$instworld" "$d/world"
+  else
+    cp -f "$BEDROCK_WORLD" "$d/world"
+  fi
   printf '%s\n' "$syssig" > "$d/sys-signature"
   {
     printf '# bedrock on-device state: repos seeded by the build\n'
-    while IFS=$'\t' read -r rname rurl; do
+    # priority must survive the trip into the image: cmd_init/the first-boot
+    # seeder re-register these repos in /data, and two repos re-registered
+    # at the same default priority make the resolver refuse to choose.
+    while IFS=$'\t' read -r rname rurl rprio; do
       [ -n "$rname" ] || continue
-      printf '[[repo]]\nname = "%s"\nurl  = "%s"\n\n' "$rname" "$rurl"
-    done < <(jq -r '.[] | [.name, .url] | @tsv' "$BEDROCK_REPOS_JSON")
+      printf '[[repo]]\nname = "%s"\npriority = %s\nurl  = "%s"\n\n' "$rname" "${rprio:-100}" "$rurl"
+    done < <(jq -r '.[] | [.name, .url, ((.priority // 100) | tostring)] | @tsv' "$BEDROCK_REPOS_JSON")
   } > "$d/repos.toml"
   local gdir; gdir="$(_builtin_grabbers_dir)"
   if [ -n "$gdir" ]; then cp -f "$gdir"/*.sh "$d/grabbers/" 2>/dev/null || true; fi
+  # The configuration snapshot above is seeded unconditionally -- whether
+  # or not the bedrock package was selected. The bedrock *binary* is not:
+  # it lands in the image only when the user put the `bedrock` (and, for the
+  # flasher, `bedrock-flasher`) package in the plan and its grab produced
+  # /system/bin/bedrock. Say which happened, so a build log never implies
+  # on-device bedrock exists when it does not.
+  if [ -e "$tree/system/bin/bedrock" ]; then
+    say "  bedrock package selected: /system/bin/bedrock is in the image"
+  else
+    say "  bedrock not in plan: configuration seeded into /system/etc/bedrock, no /system/bin/bedrock"
+  fi
+  _seed_firstboot_init "$tree"
 }
 
 _seed_data_apps(){ # TREE DATAAPPS — bundle /data APKs + first-boot init script into /system
@@ -2551,14 +2801,16 @@ _seed_data_apps(){ # TREE DATAAPPS — bundle /data APKs + first-boot init scrip
   local tsv="$appdir/manifest.tsv"
   : > "$tsv"
 
-  local pkg ver file pid bn copied=0
-  while IFS=$'\t' read -r pkg ver file pid; do
+  local pkg ver file pid mode bn copied=0
+  while IFS=$'\t' read -r pkg ver file pid mode; do
     [ -n "$file" ] && [ -f "$file" ] || continue
     bn="$(basename "$file")"
     cp -f "$file" "$appdir/$pkg-$bn"
-    printf '%s\t%s\t%s\t%s\n' "$pkg" "$ver" "$pid" "$pkg-$bn" >> "$tsv"
+    # 5th column (install_mode) is what lets bedrock reconstruct tracking
+    # rows from this manifest + the seeder's record after a manual flash.
+    printf '%s\t%s\t%s\t%s\t%s\n' "$pkg" "$ver" "$pid" "$pkg-$bn" "${mode:-lazily_tracked}" >> "$tsv"
     copied=$((copied + 1))
-  done < <(jq -r '[.package, .version, .file, (.package_id // "")] | @tsv' "$manifest")
+  done < <(jq -r '[.package, .version, .file, (.package_id // ""), (.install_mode // "")] | @tsv' "$manifest")
 
   [ "$copied" -gt 0 ] || return 0
 
@@ -2577,7 +2829,7 @@ STATE_FILE="$STATE_DIR/seeded-apps"
 mkdir -p "$STATE_DIR"
 touch "$STATE_FILE"
 
-while IFS="$(printf '\t')" read -r pkg ver pid fname; do
+while IFS="$(printf '\t')" read -r pkg ver pid fname mode; do
   [ -n "$fname" ] || continue
   key="${pkg}@${ver}"
   if grep -qxF "$key" "$STATE_FILE" 2>/dev/null; then
@@ -2612,6 +2864,13 @@ _builtin_grabbers_dir(){
   local d
   for d in "${BEDROCK_GRABBERS_DIR:-}" "$script_dir/../grabbers" "/system/etc/bedrock/grabbers"; do
     [ -n "$d" ] && [ -d "$d" ] && { printf '%s' "$d"; return 0; }
+  done
+  # A PC-installed bedrock (~/.local/bin) has no sibling grabbers/ tree, but
+  # the synced default repo ships them. Without this fallback an image
+  # built from an installed bedrock seeds an empty grabbers/ and on-device
+  # rebuilds cannot run the gsi/github grabbers until a repo is synced.
+  for d in "$BEDROCK_REPOS_DIR"/*/grabbers; do
+    [ -n "$d" ] && [ -f "$d/gsi.sh" ] && { printf '%s' "$d"; return 0; }
   done
   printf ''
 }
@@ -2809,7 +3068,7 @@ _apply_identity(){ # TREE IDENTITY_JSON BUILD_TS -> 0 ok, 2 refused
   _prop_set_all ro.control_privapp_permissions "$privapp" "${props[@]}"
   if [ "$type" = user ]; then
     warn "identity.type=user: this is a real behaviour change, not a rename"
-    warn "  adb root stops working, so the flasher's /data app phase and on-device bedrock degrade"
+    warn "  adb root stops working, so tracking-db reads/writes and on-device bedrock degrade"
     warn "  ro.control_privapp_permissions=enforce is derived, and build refuses undeclared priv-apps"
   fi
 
@@ -3554,7 +3813,7 @@ cmd_gc(){
     [ -n "$rn" ] || continue
     rv="$(jq -r --arg n "$rn" '.packages[$rn].version // ""' "$BEDROCK_WORLD")"
     roots+=("$rn@$rv")
-  done < <(world_names)
+  done < <(world_explicit_names)
   if [ ${#roots[@]} -gt 0 ]; then
     if R_EXPLICIT=(); _resolve_roots "${roots[@]}" 2>/dev/null; then
       local n g srcname ssha srepo_name
@@ -3680,26 +3939,83 @@ cmd_doctor(){
 }
 
 # ==================================================================== init
+# On-device bootstrap: seed $BEDROCK_HOME (/data/bedrock on a device) from
+# the in-image state the build wrote to /system/etc/bedrock (see
+# _seed_image_state). Rules:
+#   * plan (world): adopted from the image when /data has no plan yet --
+#     "no plan" includes the empty default bedrock_require_dirs creates,
+#     which is why this must compare package sets, not file existence
+#     (the old `[ ! -f world ]` test could never fire after require_dirs);
+#     a non-empty /data plan is authoritative and is never clobbered.
+#     --force adopts the image plan anyway (e.g. an image built on another
+#     PC and flashed to a device that already had a different plan).
+#   * repos: seeded repos are registered (with their build-time priority)
+#     when none are registered, or, with --force, any that are missing.
+#   * /data apps the in-image seeder installed are recorded in the tracking
+#     db, so a manually flashed image is tracked exactly like a
+#     bedrock-flashed one.
+# The first-boot /system/bin/bedrock-init.sh service does the world/repos
+# part in POSIX sh for devices without bash; this is the full version.
 cmd_init(){
-  # on-device bootstrap: seed /data/bedrock from the in-image state (README: On-device bedrock)
+  local force=0
+  case "${1:-}" in
+    "") ;;
+    --force) force=1 ;;
+    *) die "usage: bedrock init [--force]" ;;
+  esac
   bedrock_require_dirs
-  if [ -f /system/etc/bedrock/world ] && [ ! -f "$BEDROCK_WORLD" ]; then
-    cp -f /system/etc/bedrock/world "$BEDROCK_WORLD"
-    say "seeded plan from /system/etc/bedrock/world"
+  local statedir="${BEDROCK_IMAGE_STATE_DIR:-/system/etc/bedrock}"
+  if [ -f "$statedir/world" ]; then
+    if json_valid "$(cat "$statedir/world")"; then
+      local cur_pkgs seeded_pkgs
+      cur_pkgs="$(jq -c '.packages // {}' "$BEDROCK_WORLD" 2>/dev/null || printf '{}')"
+      seeded_pkgs="$(jq -c '.packages // {}' "$statedir/world" 2>/dev/null || printf '{}')"
+      if [ "$cur_pkgs" != "$seeded_pkgs" ] && { [ "$force" = 1 ] || [ "$cur_pkgs" = "{}" ]; }; then
+        cp -f "$statedir/world" "$BEDROCK_WORLD"
+        say "seeded plan from $statedir/world"
+      elif [ "$cur_pkgs" != "$seeded_pkgs" ]; then
+        warn "in-image plan differs from $BEDROCK_WORLD; keeping the /data plan (authoritative)"
+        warn "  run 'bedrock init --force' to adopt the plan this image was built with"
+      fi
+    else
+      warn "ignoring malformed seeded plan $statedir/world"
+    fi
   fi
-  if [ -f /system/etc/bedrock/repos.toml ] && [ "$(jq 'length' "$BEDROCK_REPOS_JSON")" = 0 ]; then
-    local name url
-    while IFS=$'\t' read -r name url; do
-      [ -n "$name" ] || continue
+  if [ -f "$statedir/repos.toml" ] \
+     && { [ "$(jq 'length' "$BEDROCK_REPOS_JSON" 2>/dev/null || printf 0)" = 0 ] || [ "$force" = 1 ]; }; then
+    local name prio url
+    : > "$BEDROCK_TMP/seed.jsonl"
+    while IFS=$'\t' read -r name prio url; do
+      [ -n "$name" ] && [ -n "$url" ] || continue
       [ -n "$(_repo_entry "$name")" ] && continue
-      printf '{"name":"%s","url":"%s","priority":100,"key":"","last_sync":null}\n' "$name" "$url" >> "$BEDROCK_TMP/seed.jsonl"
-      say "registered seeded repo '$name'"
-    done < <(sed -n 's/^name *= *"\(.*\)"/\1\tNAME/p; s/^url *= *"\(.*\)"/\1\tURL/p' /system/etc/bedrock/repos.toml \
-             | awk -F'\t' '{if ($2=="NAME") n=$1; if ($2=="URL") print n "\t" $1}')
+      [[ "$prio" =~ ^[0-9]+$ ]] || prio=100
+      printf '{"name":"%s","url":"%s","priority":%s,"key":"","last_sync":null}\n' "$name" "$url" "$prio" >> "$BEDROCK_TMP/seed.jsonl"
+      say "registered seeded repo '$name' (priority $prio)"
+    done < <(sed -n 's/^name *= *"\([^"]*\)".*/\1\tNAME/p; s/^priority *= *\([0-9][0-9]*\).*/\1\tPRIO/p; s/^url *= *"\([^"]*\)".*/\1\tURL/p' "$statedir/repos.toml" \
+             | awk -F'\t' '{if ($2=="NAME") {n=$1; p=""} else if ($2=="PRIO") p=$1; else if ($2=="URL") print n "\t" (p=="" ? 100 : p) "\t" $1}')
     if [ -s "$BEDROCK_TMP/seed.jsonl" ]; then
-      jq -s 'add' "$BEDROCK_REPOS_JSON" "$BEDROCK_TMP/seed.jsonl" > "$BEDROCK_TMP/repos.$$.json" \
+      # NB: `jq -s add` cannot merge these (an array + objects); slurpfile
+      # gives [registered-array, seeded-objects...] in the shape we need.
+      jq -n --slurpfile cur "$BEDROCK_REPOS_JSON" --slurpfile seed "$BEDROCK_TMP/seed.jsonl" \
+           '$cur[0] + $seed' > "$BEDROCK_TMP/repos.$$.json" \
         && mv -f "$BEDROCK_TMP/repos.$$.json" "$BEDROCK_REPOS_JSON"
     fi
+  fi
+  # Record /data apps the in-image seeder installed (manual-flash path).
+  local rows dbdir="$BEDROCK_HOME/db"
+  rows="$(_seeded_data_apps_rows "$statedir/data-apps/manifest.tsv" "$dbdir/seeded-apps")"
+  if [ "$rows" != "[]" ] && json_valid "$rows"; then
+    mkdir -p "$dbdir"
+    printf '[]\n' > "$dbdir/data-apps.json.tmp.$$"
+    if [ -f "$dbdir/data-apps.json" ] && json_valid "$(cat "$dbdir/data-apps.json")"; then
+      cp -f "$dbdir/data-apps.json" "$dbdir/data-apps.json.tmp.$$"
+    fi
+    if jq -c --argjson new "$rows" '. + $new | unique_by(.package_id)' "$dbdir/data-apps.json.tmp.$$" \
+         > "$dbdir/data-apps.json.new.$$" 2>/dev/null; then
+      mv -f "$dbdir/data-apps.json.new.$$" "$dbdir/data-apps.json"
+      say "recorded $(printf '%s' "$rows" | jq 'length') seeded /data app(s) in $dbdir/data-apps.json"
+    fi
+    rm -f "$dbdir/data-apps.json.tmp.$$" "$dbdir/data-apps.json.new.$$"
   fi
   say "bedrock initialized (state in $BEDROCK_HOME)"
 }
@@ -3751,7 +4067,8 @@ bedrock — compose Android system images from packages. See README.md.
   self-update             update bedrock itself
   gc                      remove cached GSIs and stale staging builds
   doctor [--json]         environment checks
-  init                    seed on-device state from /system/etc/bedrock
+  init [--force]          seed on-device state from /system/etc/bedrock (adopts the
+                          in-image plan when /data has none; --force replaces it)
   version
 
 Exit codes: 0 ok | 1 error | 2 plan conflict | 3 verification | 4 flash.
@@ -3844,7 +4161,7 @@ main(){
     self-update) cmd_self_update ;;
     gc)       cmd_gc ;;
     doctor)   cmd_doctor ;;
-    init)     cmd_init ;;
+    init)     cmd_init "$@" ;;
     version)  cmd_version ;;
     help|--help|-h) cmd_help ;;
     *) die "unknown command: $cmd (bedrock help)" ;;
