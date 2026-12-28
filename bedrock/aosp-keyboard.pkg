@@ -7,9 +7,11 @@ name        = "aosp-keyboard"
 description = "AOSP keyboard (LatinIME) and its native library"
 license     = "Apache-2.0"
 
-# LatinIME has lived at /system/app/LatinIME in every release 8-18.
-# Its JNI library libjni_latinime*.so lives in /system/lib64 (a 32-bit copy in
-# /system/lib is optional — not all GSIs ship it).
+# LatinIME's partition changed across Android 8-18 (under /system/app on older
+# releases, moved to product/ or system_ext/ on newer GSIs), so one optional
+# grab per partition covers every location and whichever the GSI actually ships
+# is the one that lands. Its JNI library libjni_latinime*.so lives in
+# /system/lib64 (a 32-bit copy in /system/lib is optional — not all GSIs ship it).
 
 [[version]]
 id      = "*"
@@ -17,11 +19,51 @@ depends = ["android@$version"]
 
 [[version.grab]]
 source       = "gsi:$version"
-from         = "/system/app"
-to           = "/system/app"
+partition    = "app"
 type         = "tree"
-install_mode = "tracked"
 include      = ["LatinIME*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "priv-app"
+type         = "tree"
+include      = ["LatinIME*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/app"
+type         = "tree"
+include      = ["LatinIME*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "product/priv-app"
+type         = "tree"
+include      = ["LatinIME*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/app"
+type         = "tree"
+include      = ["LatinIME*"]
+install_mode = "tracked"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+partition    = "system_ext/priv-app"
+type         = "tree"
+include      = ["LatinIME*"]
+install_mode = "tracked"
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:$version"
