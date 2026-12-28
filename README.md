@@ -484,7 +484,7 @@ Grabbers are optional preprocessors. bedrock itself handles the two source shape
 
 | Grabber | Source kind | What it does |
 | --- | --- | --- |
-| `gsi` | `gsi` | Downloads a GSI zip, unzips it, and extracts files from the system image while preserving SELinux labels and fs_config metadata. |
+| `gsi` | `gsi` | Downloads a GSI zip, unzips it, and extracts files from the system image, reading each inode's uid/gid/mode and file capabilities into `$GRAB_META` instead of needing a mount. |
 | `github` | `github` | Downloads a repository archive at a ref and extracts a path from it. Used for bedrock's own package and for third-party repos that pull from git. |
 
 Anything else — a URL that needs decoding, an archive in an exotic format, a paid CDN — is a custom grabber. Sources of kind `apk` or `file` never invoke one; the grabber names `apk` and `file` are honoured as legacy aliases of the native path, so older third-party repos keep working.
@@ -519,7 +519,7 @@ A grabber must:
    <path> <uid> <gid> <mode> [capabilities=0x..]
    ```
 
-   `<path>` is relative to the grab's destination (`.` means the destination itself), so a grab of `/system/bin` that declares `init 0 2000 755` produces `bin/init 0 2000 755` in fs_config. The shipped `gsi` grabber does exactly this: it reads uid/gid back out of the image it just extracted, because an unprivileged extraction cannot carry them itself. `0x..` is the permitted capability mask, exactly as fs_config wants it (not the raw xattr). Only the package that ends up owning a path may describe it — a file another package overrode keeps the winner's metadata. Nothing else about the build changes if a grabber writes nothing.
+   `<path>` is relative to the grab's destination (`.` means the destination itself), so a grab of `/system/bin` that declares `init 0 2000 755` produces `bin/init 0 2000 755` in fs_config. The shipped `gsi` grabber does exactly this: it reads uid/gid, mode and `security.capability` back out of the image it just extracted (`debugfs stat` per path, one process for the whole subtree), because an unprivileged extraction cannot carry any of them itself. `0x..` is the permitted capability mask, exactly as fs_config wants it (not the raw xattr). Only the package that ends up owning a path may describe it — a file another package overrode keeps the winner's metadata. Nothing else about the build changes if a grabber writes nothing.
 4. **Write only into `$OUT`.** Never modify `$CACHE` or anything outside `$OUT`.
 5. **Exit nonzero on any failure.** bedrock aborts the build.
 
@@ -527,10 +527,10 @@ The `gsi` grabber is the reference implementation. It downloads the GSI into `$C
 
 | Backend | How | Needs | Carries |
 | --- | --- | --- | --- |
-| `extract` (default) | `debugfs` (ext4) / `fsck.erofs` (erofs) reads the filesystem and writes the files out | e2fsprogs or erofs-utils | content, modes, mtimes, and — declared through `$GRAB_META` — the image's real uid/gid |
+| `extract` (default) | `debugfs` (ext4) / `fsck.erofs` (erofs) reads the filesystem and writes the files out | e2fsprogs or erofs-utils | content, modes, mtimes, and — declared through `$GRAB_META` — the image's real uid/gid and file capabilities |
 | `mount` | `fuse2fs` / `erofsfuse` mount read-only, then `tar --xattrs` | FUSE | everything above plus xattrs: SELinux labels and file capabilities |
 
-Pick one with `bedrock build --gsi-backend mount` or `BEDROCK_GSI_BACKEND=mount`. Extraction is the default because it works in the environments a build actually runs in — a container, CI, a phone — where a FUSE mount is unavailable or needs privileges nobody should have to grant. What extraction cannot carry is xattrs, which matters for exactly two things: SELinux labels, which the image build assigns from the image's own `file_contexts` anyway, and file capabilities, which are rare in `/system` and are the one reason to choose `mount`.
+Pick one with `bedrock build --gsi-backend mount` or `BEDROCK_GSI_BACKEND=mount`. Extraction is the default because it works in the environments a build actually runs in — a container, CI, a phone — where a FUSE mount is unavailable or needs privileges nobody should have to grant. What extraction cannot *copy* is xattrs, and the two that matter are both recovered without a mount: SELinux labels are assigned at image build from the image's own `file_contexts` (see [Where the policy comes from](#where-the-policy-comes-from)), and file capabilities are read straight out of the inode — `debugfs stat` prints `security.capability` — and declared in `$GRAB_META`, which is exactly what `fs_config` consumes. `mount` is still the more literal reading, and the one to pick when you want the source's labels byte for byte, including paths the packaged policy does not describe.
 
 ### Custom grabbers
 
@@ -809,6 +809,18 @@ sepolicy/*.cil
 ```
 
 `build` appends the context files to the image's own `plat_*_contexts` and drops the `.cil` fragments in for the platform to compile at boot. Every SELinux type a fragment names must already exist in the image's compiled policy — a new type needs a policy compile, so a fragment that invents one is a build error, not a device that fails to boot.
+
+#### Where the policy comes from
+
+A GSI's policy is *files*, not just inode attributes: `/system/etc/selinux/` holds `plat_file_contexts`, `plat_property_contexts`, `plat_sepolicy.cil`, and often `precompiled_sepolicy`. `bedrock`'s `base` package grabs `/system/etc` like any other directory, so all of it lands in the staging tree, and the `sepolicy` fragments above are appended to the copy in that tree. Nothing about reading the GSI by extraction changes that — a file is a file whether it was copied out by `debugfs`, `tar` or `cp`.
+
+Labels are then re-derived rather than trusted: `build` writes `fs_config` (uid/gid/mode/capabilities) and hands the tree's `plat_file_contexts` to the image builder, which labels every inode as it writes it (`make_ext4fs -S`, `mkfs.erofs --file-contexts`). So the answer to "the extractor dropped `security.selinux`, is the image unlabeled?" is no: the label was never the source of truth, the policy file in the tree is, and that file was extracted.
+
+Three honest limits, all reported rather than glossed over:
+
+- **a path the packaged policy does not match keeps no label** — the mount backend would have copied whatever the source inode had. A GSI whose labels disagree with its own `plat_file_contexts` is a broken GSI, but read it with `--gsi-backend mount` if you need the bytes as they are;
+- **the `mke2fs -d` fallback applies no labels at all** — it has no `-S` equivalent, so an image built that way is unlabeled. `build` says which builder it used; `verify` reports the labels it finds;
+- **file capabilities** are read out of the inode and declared (`$GRAB_META`), so `make_ext4fs -C`/`mkfs.erofs --fs-config-file` apply them; `mke2fs` cannot, and `build` warns when that is the case.
 
 ### Ownership
 

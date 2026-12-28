@@ -171,7 +171,7 @@ done
 #
 #   fs_has   BASE PATH          is PATH present in image BASE
 #   fs_dump  BASE PATH DESTDIR  write PATH into DESTDIR, print the result path
-#   fs_meta  BASE PATH          "relpath<TAB>uid<TAB>gid<TAB>mode" for the subtree
+#   fs_meta  BASE PATH [TREE]  "relpath<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=0x..]"
 
 # --- pick a backend per image: extraction when the tool exists, otherwise the
 # --- mount backend if FUSE does, and a message that says how to fix it if not.
@@ -221,8 +221,9 @@ mount_image(){ # BASE -> sets MOUNTED[BASE]
 #   * "rdump" walks a subtree in one process and applies modes and mtimes on the
 #     way out (its chown calls fail unprivileged, which is why ownership is read
 #     separately instead of trusted from the staging tree);
-#   * "ls -p" prints /<ino>/<mode>/<uid>/<gid>/<name>/<size-or-dir>/ per entry,
-#     which is the only cheap way to get the image's real uid/gid without root.
+#   * "stat" prints uid/gid, mode and every extended attribute for one inode,
+#     which is the only cheap way to get the image's real uid/gid and file
+#     capabilities without root.
 _dbgfs(){ # IMG COMMAND
   debugfs -R "$2" "$1" 2>/dev/null
 }
@@ -246,70 +247,74 @@ _ext4_dump(){ # IMG PATH DESTDIR -> prints the extracted path
   else printf '%s' "$dest/$(basename "$p")"; fi
 }
 
-# debugfs "stat" prints "User: 0 Group: 0 Mode: 0755" for any inode; "ls -p"
-# prints /<ino>/<mode>/<uid>/<gid>/<name>/<size-or-empty>/ for every directory
-# entry. Together those give the image's real ownership without a mount and
-# without root — which is the whole reason the extract backend can be honest
-# about uid/gid instead of writing 0:0.
-_ext4_owner_of(){ # IMG PATH -> "uid<TAB>gid<TAB>mode"
-  local out perm rest
-  out="$(_dbgfs "$1" "stat \"$2\"" 2>&1 || true)"
-  case "$out" in *Mode:*) ;; *) return 1 ;; esac
-  # debugfs prints "Mode:  0%03o" — permission bits only, zero-padded to four
-  perm="$(printf '%s\n' "$out" | sed -n 's/.*Mode: *\([0-7][0-7]*\).*/\1/p' | head -n1)"
-  case "${perm:-}" in
-    "") perm="0755" ;;
-    ???) perm="0$perm" ;;
-    ?????*) perm="${perm: -4}" ;;
-  esac
-  rest="$(printf '%s\n' "$out" | sed -n 's/^User: *\([0-9][0-9]*\).*Group: *\([0-9][0-9]*\).*/\1\t\2/p' | head -n1)"
-  [ -n "$rest" ] || rest="0\t0"
-  printf '%s\t%s\n' "$rest" "$perm"
-}
-
-_ext4_meta(){ # IMG TOP -> "rel<TAB>uid<TAB>gid<TAB>mode"
-  local img="$1" top="${2#/}" d rel line rest mode uid gid name perm self
-  local wd; wd="$(mktemp -d "$WORK/meta.XXXXXX")"
-  local -a level=() next=()
-  local -A list=()
-  if [ -z "$top" ]; then level=("/") ; else level=("/$top") ; fi
-  # the grabbed path itself, so a directory grab can carry the directory's own
-  # ownership too (". " is the grab destination as bedrock sees it)
-  if self="$(_ext4_owner_of "$img" "${level[0]}")"; then
-    printf '.\t%s\n' "$self"
-  fi
-  local n running
-  while [ "${#level[@]}" -gt 0 ]; do
-    next=(); n=0; running=0
-    for d in "${level[@]}"; do
-      n=$((n + 1))
-      list["$d"]="$wd/$n.list"
-      _dbgfs "$img" "ls -p \"$d\"" > "${list[$d]}" &
-      running=$((running + 1))
-      if [ "$running" -ge 8 ]; then { wait -n 2>/dev/null || true; }; running=$((running - 1)); fi
-    done
-    wait 2>/dev/null || true
-    for d in "${level[@]}"; do
-      [ -s "${list[$d]}" ] || continue
-      rel="${d#/${top}}"; rel="${rel#/}"
-      while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        rest="${line#/}"
-        rest="${rest#*/}"                      # inode
-        mode="${rest%%/*}"; rest="${rest#*/}"
-        uid="${rest%%/*}";  rest="${rest#*/}"
-        gid="${rest%%/*}";  rest="${rest#*/}"
-        name="${rest%%/*}"
-        case "$name" in ""|.|..) continue ;; esac
-        [ -n "$mode" ] || continue
-        perm="${mode: -4}"
-        printf '%s\t%s\t%s\t%s\n' "${rel:+$rel/}$name" "$uid" "$gid" "$perm"
-        [ "${mode:0:2}" = "04" ] && next+=("${d%/}/$name")
-      done < "${list[$d]}"
-    done
-    level=("${next[@]}")
-  done
-  rm -rf "$wd"
+# Ownership, mode and capabilities out of the image, in one pass.
+#
+# "debugfs stat" is the cheapest complete answer: it prints User/Group, the mode
+# (permission bits, as "Mode:  0%03o"), every extended attribute — including
+# security.capability, which no unprivileged copy can carry — and it echoes the
+# command it ran, which is what makes a batched session parseable. A "-f" file
+# of one stat per path therefore describes a whole subtree in a single process:
+# no mount, no root, no /proc/self/fd tricks.
+#
+#   debugfs: stat "/system/bin/init"
+#   Inode: 14   Type: regular    Mode:  0755   Flags: 0x80000
+#   User:     0   Group:  2000   Project:     0   Size: 3
+#   Extended attributes:
+#     security.capability (20) = 01 00 00 02 00 20 00 00 ...
+_ext4_meta(){ # IMG TOP TREE -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=0x..]"
+  local img="$1" top="${2#/}" tree="${3:-}" cmds out
+  cmds="$(mktemp "$WORK/stat.XXXXXX")"
+  out="$(mktemp "$WORK/statout.XXXXXX")"
+  {
+    printf 'stat "/%s"\n' "$top"
+    if [ -n "$tree" ] && [ -d "$tree" ]; then
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        printf 'stat "/%s"\n' "${top:+$top/}$p"
+      done < <( cd "$tree" && find . -mindepth 1 | sed 's|^\./||' )
+    fi
+  } > "$cmds"
+  # a path that vanished between listing and stat is not a reason to lose the
+  # rest: the awk only trusts blocks that carry an "Inode:" line
+  debugfs -f "$cmds" "$img" >"$out" 2>/dev/null || true
+  awk -v base="/${top}" '
+    function emit() {
+      # no "Inode:" line means stat found nothing; declaring 0:0/0755 for a path
+      # the image does not describe would be a fabrication, not a reading
+      if (path == "" || !ok) { path = ""; mode = ""; caps = ""; return }
+      rel = path
+      if (base != "/") {
+        if (rel == base) rel = "."
+        else if (index(rel, base "/") == 1) rel = substr(rel, length(base) + 2)
+        else return
+      } else if (rel == "/") rel = "."
+      else rel = substr(rel, 2)
+      if (mode == "") mode = "0755"
+      printf "%s\t%s\t%s\t%s%s\n", rel, uid, gid, mode, caps
+      path = ""; mode = ""; caps = ""
+    }
+    /^debugfs: stat "/ {
+      emit()
+      p = $0
+      sub(/^debugfs: stat "/, "", p); sub(/"$/, "", p)
+      path = p; uid = "0"; gid = "0"; ok = 0
+      next
+    }
+    /^Inode: / { ok = 1; for (i = 1; i < NF; i++) if ($i == "Mode:") { mode = $(i + 1); break } next }
+    /^User: /  { uid = $2; gid = $4; next }
+    /security\.capability \(/ {
+      # vfs_cap_data, little-endian u32s: magic|permitted[0]|inheritable[0]|permitted[1]|inheritable[1]
+      if (NF >= 15) {
+        lo = $11 $10 $9 $8
+        hi = $19 $18 $17 $16
+        if (hi == "" || hi == "00000000") caps = "\tcapabilities=0x" lo
+        else caps = "\tcapabilities=0x" hi lo
+      }
+      next
+    }
+    END { emit() }
+  ' "$out"
+  rm -f "$cmds" "$out"
 }
 
 _erofs_has(){ # BASE PATH
@@ -381,21 +386,21 @@ fs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
   esac
 }
 
-fs_meta(){ # BASE PATH -> "rel<TAB>uid<TAB>gid<TAB>mode"
-  local base="$1" p="${2#/}" ck cd
+fs_meta(){ # BASE PATH [TREE] -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=0x..]"
+  local base="$1" p="${2#/}" tree="${3:-}" ck cd
   [ -n "$p" ] || p=""
-  # the walk is cheap but not free, and several packages grab overlapping
-  # subtrees of the same image, so the listing is cached by image + path
+  # one process per image, but several packages grab overlapping subtrees of the
+  # same image, so the answer is cached by image + path
   ck="$(printf '%s|%s|%s' "$CACHE_KEY" "$base" "$p" | sha256sum | awk '{print $1}')"
   cd="$CACHE/meta"
   mkdir -p "$cd"
   if [ -s "$cd/$ck.tsv" ]; then cat "$cd/$ck.tsv"; return 0; fi
-  _fs_meta_uncached "$base" "$p" | tee "$cd/$ck.tsv"
+  _fs_meta_uncached "$base" "$p" "$tree" | tee "$cd/$ck.tsv"
   return 0
 }
 
-_fs_meta_uncached(){ # BASE PATH
-  local base="$1" p="${2#/}"
+_fs_meta_uncached(){ # BASE PATH [TREE]
+  local base="$1" p="${2#/}" tree="${3:-}"
   [ -n "$p" ] || p=""
   case "${IBACKEND[$base]}" in
     mount)
@@ -404,7 +409,7 @@ _fs_meta_uncached(){ # BASE PATH
         find "${p:-.}" -mindepth 1 -printf '%P\t%U\t%G\t%m\n' 2>/dev/null || true ) ;;
     *)
       case "${KIND[$base]}" in
-        ext4)  _ext4_meta "${RAWFILE[$base]}" "$p" ;;
+        ext4)  _ext4_meta "${RAWFILE[$base]}" "$p" "$tree" ;;
         *)     return 0 ;;   # erofs: modes travel with the extraction, owners do not
       esac ;;
   esac
@@ -552,24 +557,22 @@ esac
 if [ -n "$GRAB_META" ]; then
   meta=""
   if [ "$GRAB_MODE" = "tree" ]; then
-    meta="$(fs_meta "$SRC_BASE" "$SRC_REL")" || meta=""
-  elif [ "$GRAB_MODE" != "tree" ]; then
-    # one file: the parent's listing is one process; ask about the file itself
-    md="$(fs_meta "$SRC_BASE" "${SRC_REL%/*}" 2>/dev/null || true)"
-    bn="$(basename "$SRC_REL")"
-    meta="$(printf '%s\n' "$md" | awk -F'\t' -v b="$bn" '$1 == b { print "." "\t" $2 "\t" $3 "\t" $4 }')"
+    meta="$(fs_meta "$SRC_BASE" "$SRC_REL" "$NEW")" || meta=""
+  else
+    # one file (possibly renamed by GRAB_TO): the image says what it is
+    meta="$(fs_meta "$SRC_BASE" "$SRC_REL" "" 2>/dev/null || true)"
   fi
   # only paths that survived include/exclude are worth declaring
   if [ -n "$meta" ]; then
     kept=0
-    while IFS=$'\t' read -r mrel muid mgid mmode; do
+    while IFS=$'\t' read -r mrel muid mgid mmode mcaps; do
       [ -n "${mmode:-}" ] || continue
       case "$mrel" in
         .) target="$OUT_PATH" ;;
         *) target="$OUT_PATH/$mrel" ;;
       esac
       [ -e "$target" ] || [ -L "$target" ] || continue
-      printf '%s %s %s %s\n' "$mrel" "$muid" "$mgid" "$mmode" >> "$GRAB_META"
+      printf '%s %s %s %s%s\n' "$mrel" "$muid" "$mgid" "$mmode" "${mcaps:+ $mcaps}" >> "$GRAB_META"
       kept=$((kept + 1))
     done <<< "$meta"
     [ "$kept" -gt 0 ] && say "declared ownership for $kept path(s) from the image"
