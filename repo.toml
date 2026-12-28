@@ -17,3 +17,17 @@ product    = "flattened"
 #   openssl dgst -sha256 -sign key.pem -out bedrock/android.pkg.sig bedrock/android.pkg
 # Users verify with: bedrock repo add bedrock <url> --key keys/repo.pub
 # public_key = "keys/repo.pub"
+
+[signing]
+# APK signing keys a package may name with `sign = "<key>"`. The path is
+# relative to this repo's root (an absolute path also works).
+#
+# `platform` is the AOSP public test key — the same certificate every GSI's
+# platform apps are signed with (SHA-256 fingerprint C8:A2:E9:BC:CF:59:7C:2F:
+# B6:DC:66:BE:E2:93:FC:13:F2:FC:47:EC:77:BC:6B:2B:0D:52:C1:1F:51:19:2A:B8).
+# It is published here on purpose: replacing SystemUI or Settings on a GSI
+# base must not require a secret, and signature-level permissions are decided
+# by certificate equality, so the replacement has to carry *this* certificate.
+# Both halves are in keys/ (platform.pk8, platform.x509.pem), taken verbatim
+# from AOSP build/target/product/security/.
+platform = "keys/platform"

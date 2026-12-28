@@ -507,6 +507,7 @@ _parse_pkg_file(){ # FILE NAMESTEM REPODIR REPO_NAME PRIORITY -> JSON package ob
 
   local -A PKGF=()
   local -A V_ID=() V_DEP=() V_COMPAT=() V_CONF=()
+  local -A V_OVR=() V_SIGN=() V_PAP=() V_PPP=()
   local -A G_F=()
   local -A V_GRABS=()      # version index -> ordered grab indices
   local -A V_GRAB_SEEN=()
@@ -539,6 +540,10 @@ _parse_pkg_file(){ # FILE NAMESTEM REPODIR REPO_NAME PRIORITY -> JSON package ob
               depends)   V_DEP[$idx]="$v" ;;
               compat)    V_COMPAT[$idx]="$v" ;;
               conflicts) V_CONF[$idx]="$v" ;;
+              overrides) V_OVR[$idx]="$v" ;;
+              sign)      V_SIGN[$idx]="$v" ;;
+              privapp_package)     V_PAP[$idx]="$v" ;;
+              privapp_permissions) V_PPP[$idx]="$v" ;;
             esac
             ;;
         esac
@@ -559,6 +564,32 @@ _parse_pkg_file(){ # FILE NAMESTEM REPODIR REPO_NAME PRIORITY -> JSON package ob
     gdep="${V_DEP[$i]:-[]}"
     gcompat="${V_COMPAT[$i]:-null}"
     gconf="${V_CONF[$i]:-[]}"
+    # overrides / sign / privapp_* are optional per version. overrides declares
+    # that this package may overwrite files owned by the listed packages (the
+    # explicit alternative to last-writer-wins); sign names a key from the
+    # repo's [signing] table; privapp_* describe the privileged permissions a
+    # priv-app APK of this package needs, so the build can emit the whitelist
+    # and enforce it.
+    local govr gsign gpriv
+    govr="${V_OVR[$i]:-[]}"
+    case "$govr" in
+      "[]") ;;
+      *) printf '%s' "$govr" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1 \
+           || { printf '%s: version %s: overrides must be a list of package names\n' "$file" "$gid" >&2; return 1; } ;;
+    esac
+    gsign="${V_SIGN[$i]:-null}"
+    case "$gsign" in
+      null) ;;
+      \"*\") ;;
+      *) printf '%s: version %s: sign must be a key name (sign = "platform")\n' "$file" "$gid" >&2; return 1 ;;
+    esac
+    gpriv="null"
+    if [ -n "${V_PAP[$i]:-}" ]; then
+      gpriv="{\"package\":${V_PAP[$i]},\"permissions\":${V_PPP[$i]:-[]}}"
+    elif [ -n "${V_PPP[$i]:-}" ]; then
+      printf '%s: version %s: privapp_permissions needs privapp_package (whose permissions are these?)\n' "$file" "$gid" >&2
+      return 1
+    fi
     # grabs for this version (one jq process for all of them: a per-grab jq
     # made syncing this repo take minutes)
     local gk gkidx raws="" raw
@@ -644,7 +675,7 @@ _parse_pkg_file(){ # FILE NAMESTEM REPODIR REPO_NAME PRIORITY -> JSON package ob
       [ -n "$garr" ] || { printf '%s: cannot parse grabs in version %s\n' "$file" "$gid" >&2; return 1; }
     fi
     if [ "$first" = 1 ]; then first=0; else versions_json+=","; fi
-    versions_json+="{\"id\":$gid,\"depends\":$gdep,\"compat\":$gcompat,\"conflicts\":$gconf,\"grabs\":$garr}"
+    versions_json+="{\"id\":$gid,\"depends\":$gdep,\"compat\":$gcompat,\"conflicts\":$gconf,\"overrides\":$govr,\"sign\":$gsign,\"privapp\":$gpriv,\"grabs\":$garr}"
     first=0
   done
   versions_json+="]"
@@ -951,7 +982,9 @@ _plan_to_json(){
     out+="$(jq -c --argjson meta "$meta" --argjson v "$verobj" --arg ver "${R_VER[$n]}" \
       '{name: .meta.name, version: $ver, repo: .meta.repo, priority: .meta.priority,
         description: .meta.description, depends: (.v.depends // []),
-        compat: (.v.compat // null), conflicts: (.v.conflicts // []), grabs: (.v.grabs // [])}' \
+        compat: (.v.compat // null), conflicts: (.v.conflicts // []),
+        overrides: (.v.overrides // []), sign: (.v.sign // null),
+        privapp: (.v.privapp // null), grabs: (.v.grabs // [])}' \
       <<< "{\"meta\": $meta, \"v\": $verobj}")"
   done
   out+="]"
@@ -1012,6 +1045,93 @@ _plan_to_json(){
   jq -n --arg fw "${R_FW:-none}" --argjson packages "$out" --argjson notes "$notes" --argjson warnings "$warnings" \
     '{schema: 1, android_version: $fw, packages: $packages, notes: $notes, warnings: $warnings}' \
     > "$BEDROCK_TMP/plan.json"
+  # static write-overlap warnings (build re-checks the real paths)
+  local coll
+  coll="$(_static_collisions "$BEDROCK_TMP/plan.json")"
+  if [ "$(printf '%s' "$coll" | jq 'length' 2>/dev/null || printf 0)" -gt 0 ]; then
+    jq --argjson c "$coll" '.notes += $c' "$BEDROCK_TMP/plan.json" > "$BEDROCK_TMP/plan.new.json" \
+      && mv -f "$BEDROCK_TMP/plan.new.json" "$BEDROCK_TMP/plan.json"
+  fi
+}
+
+# ------------------------------------------------------------ write collisions
+# Two packages claiming the same destination is the failure mode that produces a
+# silently wrong image: every grab overwrites, so the last package in resolver
+# order wins and nothing says so. The build catches the real thing (it sees the
+# actual paths after grabbing); this is the part decidable from the plan alone,
+# so `bedrock plan` can warn before a 20 minute build.
+#
+# Decidable statically: a file grab whose destination equals another package's
+# file destination, or that lands inside another package's tree grab and matches
+# that grab's include/exclude filters. tree-vs-tree overlap is not guessed —
+# one union glob can legitimately cover disjoint subtrees.
+_static_collisions(){ # PLAN.JSON -> JSON array of note strings
+  local plan="$1"
+  local -a nm=() ov=() ty=() to=() inc=() exc=()
+  local a b c d e f i=0
+  # \x1f, not a tab: IFS collapses runs of whitespace, so an empty field in a
+  # tab-separated row silently shifts every later column by one.
+  while IFS=$'\x1f' read -r a b c d e f; do
+    [ -n "$a" ] || continue
+    nm[i]="$a"; ov[i]="$b"; ty[i]="$c"; to[i]="$d"; inc[i]="$e"; exc[i]="$f"
+    i=$((i + 1))
+  done < <(jq -r '
+    .packages[] as $p | $p.grabs[]?
+    | select((.install_mode // "") != "oneshot" and (.install_mode // "") != "lazily_tracked")
+    | [ $p.name,
+        (($p.overrides // []) | join(";")),
+        (.type // "file"),
+        (.to // ""),
+        ((.include // []) | join(";")),
+        ((.exclude // []) | join(";")) ] | join("\u001f")' "$plan" 2>/dev/null)
+
+  local total="$i" out="[]" notes=0
+  local file_idx tree_idx rel path
+  [ "$total" -ge 2 ] || { printf '[]'; return 0; }
+  for ((a = 0; a < total; a++)); do
+    for ((b = a + 1; b < total; b++)); do
+      [ "${nm[a]}" = "${nm[b]}" ] && continue
+      file_idx=""; tree_idx=""
+      # same destination, both plain files
+      if [ "${ty[a]}" != tree ] && [ "${ty[b]}" != tree ]; then
+        [ -n "${to[a]}" ] && [ "${to[a]}" = "${to[b]}" ] && { file_idx="$a"; tree_idx="$b"; rel=""; }
+      fi
+      # a file landing inside the other's tree grab
+      if [ -z "$file_idx" ] && [ "${ty[a]}" = tree ] && [ "${ty[b]}" != tree ] && [ -n "${to[a]}" ]; then
+        case "${to[b]}" in
+          "${to[a]}"/*) file_idx="$b"; tree_idx="$a"; rel="${to[b]#"${to[a]}"/}" ;;
+        esac
+      fi
+      if [ -z "$file_idx" ] && [ "${ty[b]}" = tree ] && [ "${ty[a]}" != tree ] && [ -n "${to[b]}" ]; then
+        case "${to[a]}" in
+          "${to[b]}"/*) file_idx="$a"; tree_idx="$b"; rel="${to[a]#"${to[b]}"/}" ;;
+        esac
+      fi
+      [ -n "$file_idx" ] || continue
+      # the tree's filters decide whether the file is even in scope
+      if [ -n "$rel" ]; then
+        if [ -n "${exc[tree_idx]}" ] && _ancestor_match "$rel" "$(printf '%s' "${exc[tree_idx]}" | tr ';' '\n')"; then
+          continue
+        fi
+        if [ -n "${inc[tree_idx]}" ]; then
+          _ancestor_match "$rel" "$(printf '%s' "${inc[tree_idx]}" | tr ';' '\n')" || continue
+        fi
+      fi
+      # a declared override is not a collision — it is the fix for one
+      case ";${ov[file_idx]};" in *";${nm[tree_idx]};"*) continue ;; esac
+      case ";${ov[tree_idx]};" in *";${nm[file_idx]};"*) continue ;; esac
+      path="${to[file_idx]}"
+      [ -n "$rel" ] && path="${to[tree_idx]}/$rel"
+      notes=$((notes + 1))
+      [ "$notes" -le 5 ] || continue
+      out="$(jq -c --arg t "${nm[file_idx]}" --arg w "${nm[tree_idx]}" --arg p "$path" \
+        '. + [$t + " and " + $w + " both provide " + $p + " — the later package in the plan overwrites the earlier one. Declare overrides = [\"" + $w + "\"] on " + $t + " (or remove one) to make the winner explicit."]' <<< "$out")"
+    done
+  done
+  if [ "$notes" -gt 5 ]; then
+    out="$(jq -c --arg n "$((notes - 5))" '. + [$n + " more write overlap(s) not shown."]' <<< "$out")"
+  fi
+  printf '%s' "$out"
 }
 
 _count_words(){ # TEXT -> number of words
@@ -1486,6 +1606,71 @@ _copy_from_host(){ # SRCPATH OUTPATH MODE INCLUDE EXCLUDE
   fi
 }
 
+# Merge one package's staging root into the image tree, refusing to let two
+# packages write the same path to different content. Without this, every grab
+# overwrites and the winner is whichever package the resolver happened to visit
+# last (alphabetical for the top-level plan entries) — a wrong image with a
+# green build. Identical bytes are fine (a shared file), and a package can
+# declare `overrides = ["name"]` to say "yes, I mean to replace theirs".
+_merge_pkg_tree(){ # PKGROOT TREE PKGNAME OVERRIDES(';'-separated)
+  local root="$1" tree="$2" pkg="$3" ovr="${4:-}"
+  [ -d "$root" ] || return 0
+  # /data payloads are moved out before this point; never part of the image
+  rm -rf "$root/bedrock-data-apps"
+  mkdir -p "$tree"
+  local commf="$BEDROCK_TMP/merge.$$.txt" ownf="$BEDROCK_TMP/own.$$.txt"
+  local skipf="$BEDROCK_TMP/skip.$$.txt"; : > "$skipf"
+  comm -12 \
+    <(cd "$root" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort) \
+    <(cd "$tree" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort) > "$commf" || true
+  local rel tgt owner
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    tgt="$tree/$rel"
+    if [ -d "$root/$rel" ] && [ -d "$tgt" ]; then continue; fi
+    if [ -d "$root/$rel" ] || [ -d "$tgt" ]; then
+      local mine other
+      if [ -d "$root/$rel" ]; then mine=directory; else mine=file; fi
+      if [ -d "$tgt" ]; then other=directory; else other=file; fi
+      rm -f "$commf" "$skipf"
+      die2 "'$pkg' wants '/$rel' to be a $mine, but ${PKG_OWNER[$rel]:-an earlier package} already made it a $other"
+    fi
+    owner="${PKG_OWNER[$rel]:-}"
+    [ "$owner" = "$pkg" ] && continue     # two grabs of the same package
+    if cmp -s "$root/$rel" "$tgt" 2>/dev/null; then continue; fi
+    # overrides declares intent, not order: "acme overrides aosp" must mean
+    # acme's file wins whether acme is merged before or after aosp.
+    case ";${ovr};" in
+      *";${owner};"*)
+        note "'$pkg' overrides ${owner}: /$rel"
+        continue ;;
+    esac
+    case ";${PKG_OVERRIDES[$owner]:-};" in
+      *";${pkg};"*)
+        printf '%s\n' "$rel" >> "$skipf"
+        note "${owner} overrides '$pkg': keeping ${owner}'s /$rel"
+        continue ;;
+    esac
+    rm -f "$commf" "$skipf"
+    die2 "'$pkg' and ${owner:-an earlier package} both write /$rel with different content; whichever package the resolver visits last would silently win. Declare overrides on '$pkg' (or on '$owner') to say which one is meant."
+  done < "$commf"
+  rm -f "$commf"
+  # paths an earlier package owns by declaration never get overwritten
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    rm -rf "${root:?}/$rel"
+  done < "$skipf"
+  rm -f "$skipf"
+  cp -a "$root/." "$tree/"
+  ( cd "$root" && find . -mindepth 1 | sed 's|^\./||' ) > "$ownf"
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    PKG_OWNER["$rel"]="$pkg"
+  done < "$ownf"
+  rm -f "$ownf"
+  PKG_OVERRIDES["$pkg"]="$ovr"
+}
+
 _glob_match_list(){ # PATH PATTERNS(newline) -> 0 on match
   local p="$1" list="$2" pat
   [ -z "$list" ] && return 1
@@ -1695,6 +1880,7 @@ _db_record_live_apps(){ # ROWS-JSON
 
 cmd_build(){
   local outfile="" keep_cache=0 fmt="auto" sparse=0 mode
+  local -a ident_over=()
   while [ $# -gt 0 ]; do
     case "$1" in
       -o) outfile="${2:?}"; shift 2 ;;
@@ -1703,6 +1889,7 @@ cmd_build(){
       --sparse) sparse=1; shift ;;
       --allow-unpinned) _ALLOW_UNPINNED=1; shift ;;
       --no-live-apks) BEDROCK_NO_LIVE_APKS=1; shift ;;
+      --identity) ident_over+=("${2:?--identity needs key=value}"); shift 2 ;;
       *) die "unknown build option: $1" ;;
     esac
   done
@@ -1724,6 +1911,10 @@ cmd_build(){
   S="$BEDROCK_STAGING/build-$TS"
   TREE="$S/tree"; DIV="$S/diverted"; DATAAPPS="$S/data-apps"
   mkdir -p "$TREE" "$DIV" "$DATAAPPS"
+  # A grabber is the only thing that sees the source's own metadata, so it may
+  # declare ownership/mode/caps for what it produced (see _grab_meta_note).
+  local GRABMETA="$BEDROCK_TMP/grabmeta"
+  rm -rf "$GRABMETA"; mkdir -p "$GRABMETA"; : > "$GRABMETA/declared.tsv"
   say "build $TS: assembling $(jq '.packages | length' "$BEDROCK_TMP/plan.json") package(s) into $S"
 
   # cache lifecycle: remember which cache keys exist before this build
@@ -1745,11 +1936,20 @@ cmd_build(){
   # ---- grab phase
   local npkg n grab pkgname pkgver pkgrepo grabsrc srckind srcurl srcsha grabber_name gpath
   npkg="$(jq '.packages | length' "$BEDROCK_TMP/plan.json")"
+  # image path -> package that wrote it, for write-collision detection. Each
+  # package grabs into its own staging dir and is merged into $TREE afterwards,
+  # so a second package writing the same path is visible instead of silently
+  # overwriting (see _merge_pkg_tree).
+  local -A PKG_OWNER=() PKG_OVERRIDES=()
   local i=0
   while [ "$i" -lt "$npkg" ]; do
     pkgname="$(jq -r ".packages[$i].name" "$BEDROCK_TMP/plan.json")"
     pkgver="$(jq -r ".packages[$i].version" "$BEDROCK_TMP/plan.json")"
     pkgrepo="$(jq -r ".packages[$i].repo" "$BEDROCK_TMP/plan.json")"
+    local PKGROOT="$S/pkg/$pkgname@$pkgver"
+    local pkg_overrides
+    pkg_overrides="$(jq -r ".packages[$i].overrides // [] | join(\";\")" "$BEDROCK_TMP/plan.json")"
+    rm -rf "$PKGROOT"; mkdir -p "$PKGROOT"
     local ngrab=0
     ngrab="$(jq -r ".packages[$i].grabs | length" "$BEDROCK_TMP/plan.json")"
     local pkg_produced=0
@@ -1783,10 +1983,12 @@ cmd_build(){
       gpid="$(jq -r '.args.package_id // ""' "$n")"
 
       # ---- diversion: oneshot / lazily_tracked land on /data, not in the image
-      local OUTDIR="$TREE" EFTO="$gto" diverted=0
+      # Every grab lands in this package's own staging root; the merge into
+      # $TREE happens once, with collision checks, after all its grabs.
+      local OUTDIR="$PKGROOT" EFTO="$gto" diverted=0
       case "$ginstall" in
         oneshot|lazily_tracked)
-          OUTDIR="$DIV"; EFTO="/bedrock-data-apps/$pkgname@$pkgver/g$j-$(basename "$gto")"
+          OUTDIR="$PKGROOT"; EFTO="/bedrock-data-apps/$pkgname@$pkgver/g$j-$(basename "$gto")"
           diverted=1 ;;
       esac
 
@@ -1832,6 +2034,7 @@ cmd_build(){
             GRAB_INCLUDE="$ginc" \
             GRAB_EXCLUDE="$gexc" \
             GRAB_ARGS="$gargs" \
+            GRAB_META="$GRABMETA/$pkgname@$pkgver.g$j" \
             ANDROID_VERSION="$pkgver" \
             OUT="$OUTDIR" \
             CACHE="$BEDROCK_CACHE" \
@@ -1846,13 +2049,17 @@ cmd_build(){
       if [ -e "$OUTDIR$EFTO" ]; then
         pkg_produced=1
         [ "$diverted" = 1 ] || SYS_PRODUCED=1
+        if [ "$diverted" = 0 ] && [ -f "$GRABMETA/$pkgname@$pkgver.g$j" ]; then
+          _grab_meta_note "$pkgname" "$EFTO" "$GRABMETA/$pkgname@$pkgver.g$j" \
+            >> "$GRABMETA/declared.tsv"
+        fi
       elif [ "$gopt" != "true" ]; then
         die "grab produced no output: $gfrom -> $gto"
       fi
 
       if [ "$diverted" = 1 ]; then
         local srcmv
-        srcmv="$DIV/bedrock-data-apps/$pkgname@$pkgver/$(basename "$EFTO")"
+        srcmv="$OUTDIR$EFTO"
         mkdir -p "$DATAAPPS/$pkgname"
         mv -f "$srcmv" "$DATAAPPS/$pkgname/" 2>/dev/null || true
         local apkfile
@@ -1873,6 +2080,8 @@ cmd_build(){
     if [ "$ngrab" -gt 0 ] && [ "$pkg_produced" = 0 ]; then
       warn "package $pkgname@$pkgver contributed no files (no grab matched anything in its sources)"
     fi
+    _merge_pkg_tree "$PKGROOT" "$TREE" "$pkgname" "$pkg_overrides"
+    rm -rf "$PKGROOT"
     i=$((i + 1))
   done
 
@@ -1924,6 +2133,33 @@ cmd_build(){
     return 0
   fi
 
+  # ownership a grabber declared for its own output (beats stat, which is the
+  # build user's uid when the build is unprivileged)
+  local declared_fs="$BEDROCK_TMP/declared_fs.tsv"
+  _declared_fs_config "$GRABMETA" "$declared_fs"
+
+  # ---- identity / signing / priv-app whitelists / sepolicy fragments
+  # These run before labelling so the files they add or change are labeled like
+  # everything else, and identity runs before privapp because the identity's
+  # build.type decides whether privapp enforcement applies.
+  local base_repo
+  base_repo="$(jq -r '[.packages[] | select(.name == "android")][0].repo // ""' "$BEDROCK_TMP/plan.json")"
+  [ -n "$base_repo" ] || base_repo="$(jq -r '.packages[0].repo // ""' "$BEDROCK_TMP/plan.json")"
+  local ident_json; ident_json="$(_identity_from_plan "$BEDROCK_TMP/plan.json")"
+  local ov kv
+  for ov in ${ident_over[@]+"${ident_over[@]}"}; do
+    kv="${ov%%=*}"; [ "$kv" != "$ov" ] || die "--identity expects key=value (got '$ov')"
+    case "$kv" in
+      brand|manufacturer|product|device|model|display_id|build_id|incremental|type|tags) ;;
+      *) die2 "--identity $kv is not settable (settable: brand manufacturer product device model display_id build_id incremental type tags)" ;;
+    esac
+    ident_json="$(jq -c --arg k "$kv" --arg v "${ov#*=}" '. + {($k): $v}' <<< "$ident_json")"
+  done
+  _apply_identity "$TREE" "$ident_json" "$TS"
+  _apply_privapp "$TREE" "$base_repo"
+  _apply_signing "$TREE"
+  _apply_sepolicy "$TREE" "$base_repo"
+
   # ---- labeling + fs_config
   local fsconfig="$S/fs_config"
   _label_and_fsconfig "$TREE" "$fsconfig"
@@ -1945,23 +2181,39 @@ cmd_build(){
   if [ -s "$DATAAPPS/manifest.jsonl" ]; then
     data_apps="$(jq -s '.' "$DATAAPPS/manifest.jsonl")"
   fi
+  # fs_config travels with the image: it is what the build *intended*, and
+  # `verify` checks the image against it instead of against a guess.
+  local fsc_sha fsc_sha=""
+  [ -f "$fsconfig" ] && fsc_sha="$(sha256sum "$fsconfig" | awk '{print $1}')"
   local meta="$S/system.img.bedrock-meta.json"
   jq -n --arg id "$TS" --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
      --arg sha "$sha" --arg fmt "$_BUILT_FORMAT" --arg fw "${R_FW:-none}" \
      --argjson data_apps "$data_apps" --argjson plan "$(jq -c '.' "$BEDROCK_TMP/plan.json")" \
      --arg world "$(cat "$BEDROCK_WORLD")" \
+     --argjson identity "${_IDENTITY_JSON:-null}" --argjson signing "${_SIGNING_JSON:-null}" \
+     --argjson privapp "${_PRIVAPP_JSON:-null}" \
+     --argjson fsc_entries "${_FSC_ENTRIES:-0}" --arg fsc_sha "$fsc_sha" \
+     --argjson fsc_trusted "$([ "${_FSC_TRUSTED:-0}" = 1 ] && printf true || printf false)" \
+     --argjson fsc_caps "${_FSC_CAPS:-0}" --argjson fsc_declared "${_FSC_DECLARED:-0}" \
      '{build_id: $id, created: $created, image: "system.img", image_sha256: $sha,
        format: $fmt, android_version: $fw, data_apps: $data_apps,
+       identity: $identity, signing: $signing, privapp: $privapp,
+       fs_config: {entries: $fsc_entries, sha256: $fsc_sha,
+                   ownership_preserved: $fsc_trusted, files_with_capabilities: $fsc_caps,
+                   declared_by_grabber: $fsc_declared},
        world_snapshot: ($world | fromjson), plan: $plan}' > "$meta"
 
   if [ -n "$outfile" ]; then
     mkdir -p "$(dirname "$outfile")"
     cp -f "$img" "$outfile"
     cp -f "$meta" "$outfile.bedrock-meta.json"
+    [ -s "$fsconfig" ] && cp -f "$fsconfig" "$outfile.bedrock-fs_config"
     rm -rf "$outfile.data-apps"; cp -a "$DATAAPPS" "$outfile.data-apps"
     _LAST_IMAGE="$outfile"
-    say "wrote $(readlink -f "$outfile") (+ .bedrock-meta.json, .data-apps/)"
+    say "wrote $(readlink -f "$outfile") (+ .bedrock-meta.json, .bedrock-fs_config, .data-apps/)"
   else
+    # "$img" sits next to its metadata already ($S/system.img + .bedrock-meta.json)
+    [ -s "$fsconfig" ] && cp -f "$fsconfig" "$img.bedrock-fs_config" 2>/dev/null || true
     _LAST_IMAGE="$img"
     say "wrote $img"
   fi
@@ -2017,52 +2269,189 @@ _capability_value(){ # FILE -> "0x..." (fs_config capability mask) or ""
     printf '0x%s%s' "$hi" "$lo"
   fi
 }
+# Can the staging tree's uid/gid be believed? Extraction by an unprivileged user
+# cannot chown, so every file ends up owned by the build user and the source's
+# ownership is gone — writing that into fs_config would bake 1000:1000 into
+# every file (worse than the old root:root). Only a privileged extraction
+# carries real ownership, so that is the condition under which it is used.
+_ownership_trusted(){
+  [ "${BEDROCK_TRUST_STAGING_OWNERSHIP:-0}" = 1 ] && return 0
+  [ "$(id -u)" = 0 ] && return 0
+  return 1
+}
+
+# Labels are resolved against every context file the image itself ships, not
+# just plat_file_contexts: a file that belongs in system_ext or product has a
+# rule in that partition's file_contexts, and labeling it system_file because
+# only plat was consulted is how a boot loop starts.
+_fs_context_files(){ # TREE -> newline list of context files present in the image
+  local t="$1" p
+  for p in \
+    "$t/system/etc/selinux/plat_file_contexts" \
+    "$t/system/system_ext/etc/selinux/system_ext_file_contexts" \
+    "$t/system/product/etc/selinux/product_file_contexts"; do
+    [ -f "$p" ] && printf '%s\n' "$p"
+  done
+  return 0
+}
+
+# A tarball keeps uid/gid/mode/caps in its headers even when an unprivileged
+# user extracts it, but the extracted files do not: chown fails and every path
+# ends up owned by the build user. The grabber is the only party that sees the
+# source's real metadata, so it may hand it to bedrock instead of losing it.
+# Contract ($GRAB_META, one line per produced path):
+#   <path> <uid> <gid> <mode> [capabilities=0x..]
+# <path> is relative to the grab's destination ("." = the destination itself).
+_grab_meta_note(){ # PKG DEST METAFILE -> "pkg<TAB>treepath<TAB>uid<TAB>gid<TAB>mode<TAB>caps"
+  local pkg="$1" dest="$2" mf="$3" trel rel uid gid mode caps
+  # the staging tree is laid out exactly like the image's /system content, so
+  # a grab destination "/system/bin" is the tree path "system/bin"
+  trel="${dest#/}"
+  trel="${trel%/}"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    [ -n "${line//[[:space:]]/}" ] || continue
+    read -r rel uid gid mode caps <<< "$line"
+    case "$rel" in
+      .|"") wp="$trel" ;;
+      *)    wp="$trel/${rel#/}" ;;
+    esac
+    if ! [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ && "$mode" =~ ^[0-7]{1,4}$ ]]; then
+      warn "grabber metadata for $pkg: bad line '$line' (want: path uid gid mode [capabilities=0x..])"
+      continue
+    fi
+    case "${caps:-}" in
+      "") ;;
+      capabilities=0x*|capabilities=0X*) caps="capabilities=${caps#capabilities=}" ;;
+      *) warn "grabber metadata for $pkg: ignoring capability field '$caps' (want capabilities=0x..)"; caps="" ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$wp" "$uid" "$gid" "$mode" "$caps"
+  done < "$mf"
+  return 0
+}
+
+# Only the package that actually owns a path may describe it: a file another
+# package overrode would otherwise keep the loser's uid/gid.
+_declared_fs_config(){ # GRABMETA_DIR OUT
+  local gm="$1" out="$2" pkg tpath uid gid mode caps
+  : > "$out"
+  [ -f "$gm/declared.tsv" ] || return 0
+  while IFS=$'\t' read -r pkg tpath uid gid mode caps; do
+    [ -n "$tpath" ] || continue
+    [ "${PKG_OWNER[$tpath]:-}" = "$pkg" ] || continue
+    printf '%s %s %s %s%s\n' "$tpath" "$uid" "$gid" "$mode" \
+      "${caps:+ $caps}" >> "$out"
+  done < "$gm/declared.tsv"
+  return 0
+}
+
 _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
-  local tree="$1" fsc="$2" f rel label uid gid mode caps imgpath
+  local tree="$1" fsc="$2" f rel label uid gid mode caps imgpath decl decl_caps
   : > "$fsc"
   local have_getfattr=0 have_setfattr=0 have_matchpathcon=0
   command -v getfattr >/dev/null 2>&1 && have_getfattr=1 || true
   command -v setfattr >/dev/null 2>&1 && have_setfattr=1 || true
   command -v matchpathcon >/dev/null 2>&1 && have_matchpathcon=1 || true
-  local ctxfile=""
-  if [ -f "$tree/system/etc/selinux/plat_file_contexts" ]; then ctxfile="$tree/system/etc/selinux/plat_file_contexts"; fi
-  local unlabeled=0
+  local trusted=0; _ownership_trusted && trusted=1
+  # merge the image's own context files into one lookup table
+  local ctxfile="" c
+  if [ "$have_matchpathcon" = 1 ]; then
+    ctxfile="$BEDROCK_TMP/file_contexts.$$"
+    : > "$ctxfile"
+    while IFS= read -r c; do
+      [ -n "$c" ] && cat "$c" >> "$ctxfile"
+    done < <(_fs_context_files "$tree")
+    [ -s "$ctxfile" ] || { rm -f "$ctxfile"; ctxfile=""; }
+  fi
+  # metadata a grabber declared for its own output: authoritative, because only
+  # the source knows, and it survives an unprivileged extraction
+  local -A DECL=()
+  local declared=0 dp du dg dm dc
+  if [ -f "$BEDROCK_TMP/declared_fs.tsv" ]; then
+    while IFS= read -r dl; do
+      [ -n "${dl//[[:space:]]/}" ] || continue
+      dc=""
+      case "$dl" in *" capabilities="*) dc="${dl##* capabilities=}"; dl="${dl% capabilities=*}" ;; esac
+      read -r dp du dg dm dl <<< "$dl"
+      [ -n "${dm:-}" ] || continue
+      DECL["$dp"]="$du $dg $dm${dc:+ capabilities=$dc}"
+    done < "$BEDROCK_TMP/declared_fs.tsv"
+  fi
+  local unlabeled=0 norule=0 entries=0 caps_files=0
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     rel="${f#"$tree"/}"
+    decl="${DECL[$rel]:-}"
     # fs_config paths are relative to the *image* root, and the image root is
     # the content of tree/system — so "tree/system/bin/init" is "bin/init".
     rel="${rel#system/}"
-    # Target ownership is root:root — GSI system content is root-owned, and a
-    # non-root staging tree cannot carry real uids; make_ext4fs -C applies this
-    # file at mkfs time, so record the intended values, not the staging user's.
-    uid=0; gid=0
-    mode="$(stat -c '%a' "$f")"
-    caps=""
-    if [ "$have_getfattr" = 1 ]; then
-      caps="$(_capability_value "$f")"
+    uid=0; gid=0; mode=""; caps=""
+    if [ -n "$decl" ]; then
+      # declared by the grabber that produced this path: it saw the source, so
+      # this is real metadata even though the extraction was unprivileged
+      read -r uid gid mode caps <<< "$decl"
+      caps="${caps#capabilities=}"
+      declared=$((declared + 1))
+    else
+      if [ "$trusted" = 1 ]; then
+        # real ownership from the source, preserved by a privileged extraction:
+        # /system/bin/* is root:shell, not root:root, and losing that is a
+        # silent difference between this image and the one it was sliced from.
+        uid="$(stat -c '%u' "$f" 2>/dev/null || printf 0)"
+        gid="$(stat -c '%g' "$f" 2>/dev/null || printf 0)"
+      fi
+      if [ -L "$f" ]; then
+        mode=777
+      else
+        mode="$(stat -c '%a' "$f" 2>/dev/null || printf 644)"
+      fi
+      if [ "$have_getfattr" = 1 ] && [ ! -L "$f" ]; then
+        caps="$(_capability_value "$f")"
+      fi
     fi
+    [ -n "$caps" ] && caps_files=$((caps_files + 1))
     printf '%s %s %s %s%s\n' "$rel" "$uid" "$gid" "$mode" \
       "${caps:+ capabilities=$caps}" >> "$fsc"
+    entries=$((entries + 1))
     # SELinux labeling for files that arrived without a label (APK grabs, etc.)
-    if [ "$have_getfattr" = 1 ] && [ -z "$( (getfattr -n security.selinux --only-values "$f" 2>/dev/null || true) | tr -d '\n')" ]; then
+    if [ "$have_getfattr" = 1 ] && [ ! -L "$f" ] \
+       && [ -z "$( (getfattr -n security.selinux --only-values "$f" 2>/dev/null || true) | tr -d '\n')" ]; then
       if [ "$have_setfattr" = 0 ]; then
         unlabeled=$((unlabeled + 1)); continue
       fi
       # image-root path with /system prefix, matching GSI file_contexts entries
       imgpath="/system/$rel"
       label=""
-      if [ "$have_matchpathcon" = 1 ] && [ -n "$ctxfile" ]; then
+      if [ -n "$ctxfile" ]; then
         label="$(matchpathcon -n -f "$ctxfile" "$imgpath" 2>/dev/null | awk '{print $2}')"
+        [ -n "$label" ] || norule=$((norule + 1))
+      else
+        norule=$((norule + 1))
       fi
       [ -n "$label" ] || label="u:object_r:system_file:s0"
       setfattr -n security.selinux -v "$label" "$f" 2>/dev/null || unlabeled=$((unlabeled + 1))
     fi
   done < <(find "$tree" -mindepth 1)
+  [ -z "$ctxfile" ] || rm -f "$ctxfile"
   if [ "$unlabeled" -gt 0 ]; then
     warn "$unlabeled file(s) could not be labeled (install libselinux1-utils matchpathcon + attr; labeling security.selinux needs root)"
     warn "unlabeled files make 'bedrock verify' fail and an enforcing device fail to boot"
   fi
+  if [ "$norule" -gt 0 ]; then
+    warn "$norule file(s) had no SELinux rule of their own and were labeled system_file; check the destination partition's file_contexts"
+  fi
+  if [ "$trusted" = 0 ] && [ "$entries" -gt 0 ]; then
+    warn "ownership not preserved: this build is unprivileged, so uid/gid cannot be read back from the source"
+    warn "  ${declared} path(s) came from grabber metadata; the other $((entries - declared)) are written as 0:0."
+    warn "  /system/bin/* is root:shell (gid 2000) in a real image. Run bedrock as root (or in a"
+    warn "  container) to preserve ownership, set BEDROCK_TRUST_STAGING_OWNERSHIP=1 to override, or"
+    warn "  have the grabber declare ownership in \$GRAB_META."
+  fi
+  _FSC_ENTRIES="$entries"
+  _FSC_TRUSTED="$trusted"
+  _FSC_CAPS="$caps_files"
+  _FSC_DECLARED="$declared"
+  return 0
 }
 
 _seed_image_state(){ # TREE SYS_SIGNATURE — writes /system/etc/bedrock/{world,sys-signature,repos.toml,grabbers}
@@ -2090,6 +2479,463 @@ _builtin_grabbers_dir(){
     [ -n "$d" ] && [ -d "$d" ] && { printf '%s' "$d"; return 0; }
   done
   printf ''
+}
+
+# ================================================================ identity
+# A ROM may rename the image. It may not misdescribe the code inside it: the
+# Android version, SDK, security patch, zygote ABI and CPU properties are facts
+# about the GSI the packages were sliced from, not branding, so they are not
+# settable here. Everything else is derived from a small declared set so the
+# fingerprint, description and per-partition copies cannot disagree.
+_IDENTITY_IMMUTABLE="version_release version_sdk security_patch zygote cpu_abi cpu_abilist build_flavor"
+
+_build_props(){ # TREE -> newline list of build.prop files in the image
+  find "$1/system" -maxdepth 3 -name build.prop -type f 2>/dev/null | LC_ALL=C sort
+}
+
+_prop_get(){ # FILE KEY -> last value, or ""
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n1
+}
+
+_prop_get_any(){ # KEY FILES... -> last value across the files, or ""
+  local k="$1" f v="" ; shift
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    local x; x="$(_prop_get "$f" "$k")"
+    [ -n "$x" ] && v="$x"
+  done
+  printf '%s' "$v"
+}
+
+_prop_set(){ # FILE KEY VALUE — rewrite in place, append when the key is absent
+  local f="$1" k="$2" v="$3" tmp
+  if grep -q "^$k=" "$f" 2>/dev/null; then
+    tmp="$f.bedrock.$$"
+    awk -v k="$k" -v v="$v" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$f" > "$tmp" \
+      && mv -f "$tmp" "$f"
+  else
+    printf '%s=%s\n' "$k" "$v" >> "$f"
+  fi
+}
+
+_prop_set_all(){ # KEY VALUE FILES... — rewrite every file that defines it, else append to the first
+  local k="$1" v="$2" f found=0 ; shift 2
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    if grep -q "^$k=" "$f" 2>/dev/null; then _prop_set "$f" "$k" "$v"; found=1; fi
+  done
+  [ "$found" = 1 ] && return 0
+  for f in "$@"; do [ -f "$f" ] && { _prop_set "$f" "$k" "$v"; return 0; }; done
+  return 0
+}
+
+_slug(){ printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '-' | sed 's/-*$//'; }
+
+_identity_of_repo(){ # REPO -> identity JSON ({} when the repo declares none)
+  local rjson="$BEDROCK_REPOS_DIR/$1/repo.json"
+  [ -f "$rjson" ] || { printf '{}'; return 0; }
+  jq -c '.identity // {}' "$rjson" 2>/dev/null || printf '{}'
+}
+
+# Identity belongs to the ROM, and a ROM can be one repo or a base repo plus an
+# app repo, so every repo in the plan may declare [identity]. Two repos
+# declaring the same key differently is a conflict, not a silent last-wins.
+_identity_from_plan(){ # PLAN.JSON -> merged identity JSON
+  local plan="$1" out="{}" rname j one
+  while IFS= read -r rname; do
+    [ -n "$rname" ] || continue
+    j="$(_identity_of_repo "$rname")"
+    [ "$j" = "{}" ] && continue
+    out="$(jq -c --argjson new "$j" '
+      reduce ($new | to_entries[]) as $e (.;
+        if (has($e.key) and .[$e.key] != $e.value)
+        then . + {"__conflict__": ((.__conflict__ // []) + [$e.key + "=" + (.[$e.key]|tostring) + " vs " + ($e.value|tostring)])}
+        else . + {($e.key): $e.value} end)' <<< "$out")"
+  done < <(jq -r '[.packages[].repo] | unique | .[]' "$plan")
+  if [ "$(jq -r 'has("__conflict__")' <<< "$out")" = true ]; then
+    die2 "two repos in this plan declare different [identity] values: $(jq -r '.__conflict__ | join(", ")' <<< "$out"). Identity is one thing per image; fix one of the repos or use --identity."
+  fi
+  printf '%s' "$out"
+}
+
+# Fingerprint-safe token: no '/', ':', spaces (they are separators).
+_fp_token(){ printf '%s' "$1" | tr ' /:' '__-'; }
+
+_apply_identity(){ # TREE IDENTITY_JSON BUILD_TS -> 0 ok, 2 refused
+  local tree="$1" ident="$2" ts="$3"
+  [ -n "$ident" ] || ident="{}"
+  [ "$ident" = "{}" ] && { _IDENTITY_JSON="null"; return 0; }
+  # refuse the immutable ones loudly rather than silently ignoring them
+  local bad
+  for bad in $_IDENTITY_IMMUTABLE; do
+    if [ "$(jq -r --arg k "$bad" 'has($k)' <<< "$ident")" = true ]; then
+      die2 "identity.$bad is not settable: it describes the code the image was composed from (the GSI), not the ROM's name. Set it by choosing a different base, not by rewriting build.prop."
+    fi
+  done
+  local -a props=()
+  while IFS= read -r f; do [ -n "$f" ] && props+=("$f"); done < <(_build_props "$tree")
+  [ ${#props[@]} -gt 0 ] || { warn "identity declared but the image has no build.prop yet; skipping"; _IDENTITY_JSON="null"; return 0; }
+
+  local brand manufacturer product device model display_id build_id incremental type tags
+  brand="$(jq -r '.brand // ""' <<< "$ident")"
+  manufacturer="$(jq -r '.manufacturer // ""' <<< "$ident")"
+  product="$(jq -r '.product // ""' <<< "$ident")"
+  device="$(jq -r '.device // ""' <<< "$ident")"
+  model="$(jq -r '.model // ""' <<< "$ident")"
+  display_id="$(jq -r '.display_id // ""' <<< "$ident")"
+  build_id="$(jq -r '.build_id // ""' <<< "$ident")"
+  incremental="$(jq -r '.incremental // ""' <<< "$ident")"
+  type="$(jq -r '.type // ""' <<< "$ident")"
+  tags="$(jq -r '.tags // ""' <<< "$ident")"
+
+  # base values from the image itself
+  local base_release base_id base_inc base_type base_tags base_brand base_device base_product
+  base_release="$(_prop_get_any ro.build.version.release "${props[@]}")"
+  base_id="$(_prop_get_any ro.build.id "${props[@]}")"
+  base_inc="$(_prop_get_any ro.build.version.incremental "${props[@]}")"
+  base_type="$(_prop_get_any ro.build.type "${props[@]}")"
+  base_tags="$(_prop_get_any ro.build.tags "${props[@]}")"
+  base_brand="$(_prop_get_any ro.product.brand "${props[@]}")"
+  base_device="$(_prop_get_any ro.product.device "${props[@]}")"
+  base_product="$(_prop_get_any ro.product.name "${props[@]}")"
+  [ -n "$base_release" ] || die2 "identity: the image has no ro.build.version.release; is this really an Android system image?"
+
+  [ -n "$brand" ]        || brand="$base_brand"
+  [ -n "$product" ]      || product="$base_product"
+  [ -n "$device" ]       || device="$base_device"
+  [ -n "$manufacturer" ] || manufacturer="$brand"
+  [ -n "$build_id" ]     || build_id="$base_id"
+  [ -n "$incremental" ]  || incremental="$base_inc"
+  [ -n "$type" ]         || type="$base_type"
+  [ -n "$tags" ]         || tags="$base_tags"
+  [ -n "$incremental" ]  || incremental="$(printf '%s' "$ts" | tr -d '-')"
+  [ -n "$build_id" ]     || build_id="$incremental"
+  [ -n "$display_id" ]   || display_id="$build_id"
+
+  case "$type" in
+    user|userdebug) ;;
+    eng) die2 "identity.type=eng is refused: this image is composed from a prebuilt base and cannot be an eng build" ;;
+    *) die2 "identity.type must be user or userdebug (got '$type')" ;;
+  esac
+  # the fingerprint is colon/slash separated: a value containing either would
+  # produce a fingerprint no consumer can parse
+  local t
+  for t in "$brand" "$product" "$device" "$build_id" "$incremental" "$type" "$tags"; do
+    case "$t" in
+      *:*|*/*|*" "*) die2 "identity value '$t' contains a space, ':' or '/', which would corrupt ro.build.fingerprint" ;;
+    esac
+  done
+
+  local fp desc
+  fp="$(printf '%s/%s/%s:%s/%s/%s:%s/%s' \
+        "$(_fp_token "$brand" | tr 'A-Z' 'a-z')" "$(_fp_token "$product" | tr 'A-Z' 'a-z')" \
+        "$(_fp_token "$device" | tr 'A-Z' 'a-z')" "$base_release" "$build_id" "$incremental" "$type" "$tags")"
+  desc="$(printf '%s-%s %s %s %s %s' "$product" "$type" "$base_release" "$build_id" "$incremental" "$tags")"
+
+  # rewrite wherever the key already lives; append to the image's main
+  # build.prop only when nothing defined it. Nothing is duplicated across
+  # partitions, so the value cannot depend on which build.prop wins at boot.
+  _prop_set_all ro.build.fingerprint "$fp" "${props[@]}"
+  _prop_set_all ro.build.description "$desc" "${props[@]}"
+  _prop_set_all ro.build.id "$build_id" "${props[@]}"
+  _prop_set_all ro.build.display.id "$display_id" "${props[@]}"
+  _prop_set_all ro.build.version.incremental "$incremental" "${props[@]}"
+  _prop_set_all ro.build.type "$type" "${props[@]}"
+  _prop_set_all ro.build.tags "$tags" "${props[@]}"
+  _prop_set_all ro.product.brand "$brand" "${props[@]}"
+  _prop_set_all ro.product.name "$product" "${props[@]}"
+  _prop_set_all ro.product.device "$device" "${props[@]}"
+  _prop_set_all ro.product.model "$model" "${props[@]}"
+  _prop_set_all ro.product.manufacturer "$manufacturer" "${props[@]}"
+  # per-partition identity (Android 10+): Build.FINGERPRINT is the canonical
+  # one, but Build.getFingerprint(partition) and the ro.product.<part>.*
+  # namespaces are read by real apps. Rewriting only /system/build.prop
+  # leaves an image whose identity depends on which partition you ask.
+  local part
+  for part in system system_ext product; do
+    _prop_set_all "ro.$part.build.fingerprint" "$fp" "${props[@]}"
+    _prop_set_all "ro.product.$part.brand" "$brand" "${props[@]}"
+    _prop_set_all "ro.product.$part.name" "$product" "${props[@]}"
+    _prop_set_all "ro.product.$part.device" "$device" "${props[@]}"
+    _prop_set_all "ro.product.$part.model" "$model" "${props[@]}"
+    _prop_set_all "ro.product.$part.manufacturer" "$manufacturer" "${props[@]}"
+  done
+
+  # type is a behaviour switch, not a label: derive the properties it controls
+  # so they cannot contradict it.
+  local debuggable secure adbsecure privapp
+  case "$type" in
+    user)      debuggable=0; secure=1; adbsecure=1; privapp=enforce ;;
+    userdebug) debuggable=1; secure=1; adbsecure=1; privapp=log ;;
+  esac
+  _prop_set_all ro.debuggable "$debuggable" "${props[@]}"
+  _prop_set_all ro.secure "$secure" "${props[@]}"
+  _prop_set_all ro.adb.secure "$adbsecure" "${props[@]}"
+  _prop_set_all ro.control_privapp_permissions "$privapp" "${props[@]}"
+  if [ "$type" = user ]; then
+    warn "identity.type=user: this is a real behaviour change, not a rename"
+    warn "  adb root stops working, so the flasher's /data app phase and on-device bedrock degrade"
+    warn "  ro.control_privapp_permissions=enforce is derived, and build refuses undeclared priv-apps"
+  fi
+
+  local changed
+  changed="$(jq -cn --arg b "$brand" --arg p "$product" --arg d "$device" --arg m "$model" \
+                     --arg fp "$fp" --arg t "$type" --arg g "$tags" --arg i "$incremental" \
+    '{brand: $b, product: $p, device: $d, model: $m, fingerprint: $fp, type: $t, tags: $g, incremental: $i}')"
+  _IDENTITY_JSON="$changed"
+  note "identity: $(printf '%s' "$changed" | jq -r '.fingerprint')"
+  return 0
+}
+
+# ================================================================= signing
+# bedrock creates no trust and holds no secret. Two things live here:
+#   1. signing APKs whose package declares `sign = "<key>"`, with a key the
+#      repo publishes (on a GSI base the platform cert is AOSP's public test
+#      key — anyone can sign with it, which is the point);
+#   2. checking that the key matches the base image's own platform cert. A
+#      mismatch is silent at boot (the app installs, then never gets its
+#      signature-level permissions), so it is checked here instead.
+_cert_sha256(){ # PEM/DER cert file -> normalized sha256 fingerprint
+  command -v openssl >/dev/null 2>&1 || return 1
+  openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null \
+    | sed 's/^.*=//; s/://g' | tr 'A-F' 'a-f'
+}
+
+_apk_signers(){ # APK -> newline list of signer cert sha256, or return 2 when unknown
+  command -v apksigner >/dev/null 2>&1 || return 2
+  apksigner verify --print-certs "$1" 2>/dev/null \
+    | sed -n 's/^Signer #1 certificate SHA-256 digest: *//p' | tr 'A-F' 'a-f'
+}
+
+_signing_key(){ # REPO KEYNAME -> "pk8<TAB>cert" or ""
+  local repo="$1" name="$2" base="" cand
+  local rjson="$BEDROCK_REPOS_DIR/$repo/repo.json"
+  [ -f "$rjson" ] || return 0
+  base="$(jq -r --arg k "$name" '.signing[$k] // ""' "$rjson" 2>/dev/null || printf '')"
+  [ -n "$base" ] || return 0
+  local -a cands=()
+  case "$base" in
+    /*) cands+=("$base") ;;
+    *)  cands+=("$BEDROCK_REPOS_DIR/$repo/$base") ;;
+  esac
+  [ -n "${BEDROCK_KEYS:-}" ] && cands+=("$BEDROCK_KEYS/$name")
+  for cand in "${cands[@]}"; do
+    if [ -f "$cand.pk8" ] && [ -f "$cand.x509.pem" ]; then
+      printf '%s\t%s\n' "$cand.pk8" "$cand.x509.pem"
+      return 0
+    fi
+    if [ -f "$cand.pk8" ] && [ -f "${cand}.x509" ]; then
+      printf '%s\t%s\n' "$cand.pk8" "${cand}.x509"
+      return 0
+    fi
+  done
+  return 0
+}
+
+_apply_signing(){ # TREE -> 0 ok, 2 refused; sets _SIGNING_JSON
+  local tree="$1" npkg i
+  _SIGNING_JSON="null"
+  npkg="$(jq '.packages | length' "$BEDROCK_TMP/plan.json")"
+  local -A seen_key=()
+  local platform_cert="" signed=0 checked=0
+  i=0
+  while [ "$i" -lt "$npkg" ]; do
+    local pkg sign repo
+    pkg="$(jq -r ".packages[$i].name" "$BEDROCK_TMP/plan.json")"
+    sign="$(jq -r ".packages[$i].sign // \"\"" "$BEDROCK_TMP/plan.json")"
+    repo="$(jq -r ".packages[$i].repo" "$BEDROCK_TMP/plan.json")"
+    if [ -n "$sign" ]; then
+      local pair pk8 cert
+      pair="$(_signing_key "$repo" "$sign")"
+      [ -n "$pair" ] || die2 "'$pkg' declares sign = \"$sign\", but repo '$repo' has no [signing].$sign key (expected a .pk8 and a .x509.pem, in the repo or in \$BEDROCK_KEYS)"
+      pk8="${pair%%$'\t'*}"; cert="${pair##*$'\t'}"
+      [ -f "$pk8" ] && [ -f "$cert" ] || die2 "signing key '$sign' for '$pkg' is incomplete: need $pk8 and $cert"
+      local csha; csha="$(_cert_sha256 "$cert")"
+      [ -n "$csha" ] || die2 "cannot read the signing certificate $cert (is openssl installed?)"
+      [ "$sign" = platform ] && platform_cert="$csha"
+      # the APKs this package places in the image
+      local j ngrab gto gtype target
+      ngrab="$(jq -r ".packages[$i].grabs | length" "$BEDROCK_TMP/plan.json")"
+      j=0
+      while [ "$j" -lt "$ngrab" ]; do
+        gto="$(jq -r ".packages[$i].grabs[$j].to // \"\"" "$BEDROCK_TMP/plan.json")"
+        gtype="$(jq -r ".packages[$i].grabs[$j].type // \"file\"" "$BEDROCK_TMP/plan.json")"
+        j=$((j + 1))
+        [ "$gtype" = tree ] && continue
+        case "$gto" in *.apk) ;; *) continue ;; esac
+        target="$tree$gto"
+        [ -f "$target" ] || target="$tree/${gto#/system/}"
+        [ -f "$target" ] || continue
+        command -v apksigner >/dev/null 2>&1 \
+          || die "package '$pkg' declares sign = \"$sign\" but apksigner is not installed (Android build-tools/cmdline-tools; it needs java)"
+        local cur; cur="$(_apk_signers "$target")"
+        if [ "$cur" = "$csha" ]; then
+          info "already signed with $sign: $gto"
+        else
+          apksigner sign --key "$pk8" --cert "$cert" "$target" 2>/dev/null \
+            || die "apksigner failed for $gto (package $pkg)"
+          signed=$((signed + 1))
+          note "signed with $sign: $gto"
+        fi
+      done
+    fi
+    i=$((i + 1))
+  done
+  [ "$platform_cert" != "" ] || return 0
+
+  # does the key match the base's own platform cert?
+  local fw="$tree/system/framework/framework-res.apk" sigrc=0
+  if [ -f "$fw" ]; then
+    local have=""
+    have="$(_apk_signers "$fw")" || sigrc=$?
+    if [ "$sigrc" = 0 ] && [ -n "$have" ]; then
+      checked=1
+      case "$have" in
+        "$platform_cert") : ;;
+        *) die2 "the [signing].platform certificate is NOT the platform cert of the base image. Anything signed with it gets no signature-level permissions (SystemUI's STATUS_BAR_SERVICE among them) and will fail at boot. Use the base's own platform key, or compose on a base you built with your key." ;;
+      esac
+    else
+      warn "cannot read the platform cert from $fw: install apksigner to have the key/base match checked"
+    fi
+  else
+    warn "no framework-res.apk in the image; the platform key could not be checked against the base"
+  fi
+  # A test-key base is a public key base: say so once, because the failure mode
+  # is silent and people assume signature permissions are a boundary there.
+  local tags
+  tags="$(jq -r '.tags // ""' <<< "${_IDENTITY_JSON:-null}" 2>/dev/null || printf '')"
+  if [ -z "$tags" ]; then
+    local -a bp=(); local f
+    while IFS= read -r f; do [ -n "$f" ] && bp+=("$f"); done < <(_build_props "$tree")
+    tags="$(_prop_get_any ro.build.tags "${bp[@]:-/dev/null}")"
+  fi
+  if [ "$tags" = test-keys ]; then
+    note "platform cert is a test key (ro.build.tags=test-keys): it is public by design, so signature permissions here are a convention, not a boundary"
+  fi
+  _SIGNING_JSON="$(jq -cn --arg c "$platform_cert" --argjson n "$signed" --argjson k "$checked" \
+    '{platform_cert: $c, apks_signed: $n, base_checked: ($k == 1)}')"
+  return 0
+}
+
+# ============================================================ privapp-permissions
+# Privileged (signature|privileged) permissions are granted to a priv-app that
+# is listed in etc/permissions/privapp-permissions-*.xml — no signature needed.
+# bedrock emits that file for a package that declares what it needs, so a ROM
+# author never has to hand-write XML, and refuses to leave the whitelist missing
+# when the image enforces it (that is a boot loop, not a warning).
+_apply_privapp(){ # TREE BASEREPO -> 0 ok, 2 refused; sets _PRIVAPP_JSON
+  local tree="$1" base_repo="${2:-}" npkg i wrote=0 declared=""
+  _PRIVAPP_JSON="null"
+  npkg="$(jq '.packages | length' "$BEDROCK_TMP/plan.json")"
+  local -a props=(); local f
+  while IFS= read -r f; do [ -n "$f" ] && props+=("$f"); done < <(_build_props "$tree")
+  local mode
+  mode="$(_prop_get_any ro.control_privapp_permissions "${props[@]:-/dev/null}")"
+  i=0
+  while [ "$i" -lt "$npkg" ]; do
+    local pkg priv
+    pkg="$(jq -r ".packages[$i].name" "$BEDROCK_TMP/plan.json")"
+    priv="$(jq -c ".packages[$i].privapp // null" "$BEDROCK_TMP/plan.json")"
+    if [ "$priv" != null ] && [ "$priv" != "" ]; then
+      local idir="$tree/system/etc/permissions"
+      mkdir -p "$idir"
+      local file="$idir/privapp-permissions-$(_slug "$pkg").xml"
+      {
+        printf '<?xml version="1.0" encoding="utf-8"?>\n'
+        printf '<!-- generated by bedrock from %s: privapp_package + privapp_permissions -->\n' "$pkg"
+        printf '<permissions>\n'
+        printf '    <privapp-permissions package="%s">\n' "$(jq -r '.package' <<< "$priv")"
+        jq -r '.permissions[]? | "        <permission name=\"" + . + "\"/>"' <<< "$priv"
+        printf '    </privapp-permissions>\n'
+        printf '</permissions>\n'
+      } > "$file"
+      wrote=$((wrote + 1))
+      declared+="${declared:+,}$pkg"
+      [ -n "$(jq -r '.package' <<< "$priv")" ] || die2 "'$pkg' declares privapp_permissions without privapp_package"
+    elif [ "$(jq -r ".packages[$i].repo" "$BEDROCK_TMP/plan.json")" != "$base_repo" ]; then
+      # Content that comes with the base already has the base's own
+      # privapp-permissions XML; a package from another repo that drops an APK
+      # into priv-app and says nothing is the author's own addition, and under
+      # enforcement an unwhitelisted privileged permission is a boot loop.
+      local j ngrab gto gtype
+      ngrab="$(jq -r ".packages[$i].grabs | length" "$BEDROCK_TMP/plan.json")"
+      j=0
+      while [ "$j" -lt "$ngrab" ]; do
+        gto="$(jq -r ".packages[$i].grabs[$j].to // \"\"" "$BEDROCK_TMP/plan.json")"
+        gtype="$(jq -r ".packages[$i].grabs[$j].type // \"file\"" "$BEDROCK_TMP/plan.json")"
+        j=$((j + 1))
+        [ "$gtype" = tree ] && continue
+        case "$gto" in
+          */priv-app/*.apk)
+            case "$mode" in
+              enforce) die2 "'$pkg' puts $gto in priv-app without declaring privapp_package/privapp_permissions, and this image sets ro.control_privapp_permissions=enforce: the privileged permissions it uses would be denied and the app (or the boot) fails. Declare them, or drop the package." ;;
+              *) warn "'$pkg' adds a priv-app ($gto) without a privapp_permissions declaration; its privileged permissions will not be whitelisted" ;;
+            esac
+            ;;
+        esac
+      done
+    fi
+    i=$((i + 1))
+  done
+  _PRIVAPP_JSON="$(jq -cn --argjson w "$wrote" --arg m "$mode" '{whitelists_written: $w, enforcement: (if $m == "" then "unspecified" else $m end)}')"
+  return 0
+}
+
+# ================================================================ SELinux
+# What is physically possible without an AOSP build: file_contexts,
+# property_contexts and seapp_contexts are *text files on the device*, so a repo
+# can ship fragments and they are honoured. What is not: new types, domains,
+# allow rules, mac_permissions.xml — those need checkpolicy and source, so the
+# fragments are validated against the image's own compiled policy (plat_sepolicy
+# .cil, also plain text) and a fragment naming a type that does not exist is
+# refused instead of boot-looping.
+_context_types(){ # FILE -> newline list of selinux types referenced in the context field
+  grep -o 'u:object_r:[A-Za-z0-9_]*' "$1" 2>/dev/null | sed 's/^u:object_r://' | LC_ALL=C sort -u
+}
+
+_cil_files(){ # TREE -> newline list of CIL policy files in the image
+  find "$1/system" -maxdepth 5 -name '*sepolicy*.cil' -type f 2>/dev/null | LC_ALL=C sort
+}
+
+_apply_sepolicy(){ # TREE BASEREPO -> 0 ok, 2 refused
+  local tree="$1" repo="$2" dir
+  dir="$BEDROCK_REPOS_DIR/$repo/sepolicy"
+  [ -d "$dir" ] || return 0
+  local -a cils=(); local c
+  while IFS= read -r c; do [ -n "$c" ] && cils+=("$c"); done < <(_cil_files "$tree")
+  if [ ${#cils[@]} -eq 0 ]; then
+    warn "repo ships sepolicy/ fragments but the image has no compiled policy (plat_sepolicy.cil); refusing to guess"
+    return 0
+  fi
+  local kind target frag
+  for kind in file_contexts property_contexts seapp_contexts; do
+    frag="$dir/$kind"
+    [ -f "$frag" ] || continue
+    case "$kind" in
+      file_contexts)    target="$tree/system/etc/selinux/plat_file_contexts" ;;
+      property_contexts) target="$tree/system/etc/selinux/plat_property_contexts" ;;
+      seapp_contexts)   target="$tree/system/etc/selinux/plat_seapp_contexts" ;;
+    esac
+    [ -f "$target" ] || die2 "repo ships sepolicy/$kind but the image has no $(basename "$target") to append it to"
+    local t undef=""
+    while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      local found=0 cf
+      for cf in "${cils[@]}"; do
+        # CIL declares types as "(type name)" and types are also referenced in
+        # block-qualified form; grep both
+        if grep -qE "\(type ${t}\)|\(type ${t}\b" "$cf" 2>/dev/null; then found=1; break; fi
+      done
+      [ "$found" = 1 ] || undef+="${undef:+ }$t"
+    done < <(_context_types "$frag")
+    if [ -n "$undef" ]; then
+      die2 "sepolicy/$kind references SELinux type(s) the image's compiled policy does not define: $undef. Adding a type means compiling policy, which a prebuilt base cannot do; use an existing type."
+    fi
+    printf '\n# --- added by bedrock from repo sepolicy/%s ---\n' "$kind" >> "$target"
+    cat "$frag" >> "$target"
+    note "sepolicy: appended $(basename "$frag") to $(basename "$target")"
+  done
+  return 0
 }
 
 # ----------------------------------------------------------- image assembly
@@ -2128,6 +2974,10 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE]
     if command -v mke2fs >/dev/null 2>&1; then
       if command -v fakeroot >/dev/null 2>&1; then
         say "building ext4 image with fakeroot + mke2fs -d"
+        if [ "${_FSC_CAPS:-0}" -gt 0 ]; then
+          warn "fs_config lists ${_FSC_CAPS} file(s) with capabilities, and mke2fs cannot apply them"
+          warn "  (only make_ext4fs -C and mkfs.erofs --fs-config-file can): those files lose their capabilities in this image"
+        fi
         # size: content estimate x1.5 + 64 MiB headroom, in 4K blocks
         local size_kb=$(( ($(du -sk "$src" | cut -f1) * 3 / 2) + 65536 ))
         local size_blocks=$(( size_kb / 4 ))
@@ -2240,18 +3090,64 @@ cmd_verify(){
   local ROOTD="$mnt"
   [ -d "$mnt/system/bin" ] && [ ! -d "$mnt/bin" ] && ROOTD="$mnt/system"
 
+  local checks=() skipped=()
   local missing=0 f label
+  # --- labels: present, and resolvable from the image's *own* context files
+  local -A EXPECT=()
+  local have_matchpathcon=0 ctxfile="" plist pout
+  command -v matchpathcon >/dev/null 2>&1 && have_matchpathcon=1 || true
+  if [ "$have_matchpathcon" = 1 ]; then
+    local c
+    ctxfile="$(mktemp)"; : > "$ctxfile"
+    for c in "$ROOTD/etc/selinux/plat_file_contexts" \
+             "$ROOTD/system_ext/etc/selinux/system_ext_file_contexts" \
+             "$ROOTD/product/etc/selinux/product_file_contexts"; do
+      [ -f "$c" ] && cat "$c" >> "$ctxfile"
+    done
+    if [ -s "$ctxfile" ]; then
+      plist="$(mktemp)"; pout="$(mktemp)"
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        printf '/system/%s\n' "${f#"$ROOTD"/}"
+      done < <(find "$ROOTD" -mindepth 1 -type f) > "$plist"
+      xargs -a "$plist" -n 150 matchpathcon -n -f "$ctxfile" 2>/dev/null > "$pout" || true
+      # matchpathcon prints "<path>\t<context>"
+      while IFS=$'\t' read -r f label; do
+        [ -n "${label:-}" ] || continue
+        EXPECT["$f"]="$label"
+      done < "$pout"
+      rm -f "$plist" "$pout"
+    else
+      rm -f "$ctxfile"; ctxfile=""
+    fi
+  fi
+  local badlabel=0
   if command -v getfattr >/dev/null 2>&1; then
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      if [ -z "$( (getfattr -n security.selinux --only-values "$f" 2>/dev/null || true) | tr -d '\n')" ]; then
+      local got ipath
+      got="$( (getfattr -n security.selinux --only-values "$f" 2>/dev/null || true) | tr -d '\n')"
+      if [ -z "$got" ]; then
         missing=$((missing + 1))
         if [ "$missing" -le 10 ]; then warn "no SELinux label: ${f#"$mnt"}"; fi
+        continue
+      fi
+      ipath="/system/${f#"$ROOTD"/}"
+      if [ -n "${EXPECT[$ipath]:-}" ] && [ "${EXPECT[$ipath]}" != "$got" ]; then
+        badlabel=$((badlabel + 1))
+        if [ "$badlabel" -le 10 ]; then warn "wrong label: $ipath is $got, the image's file_contexts says ${EXPECT[$ipath]}"; fi
       fi
     done < <(find "$ROOTD" -mindepth 1 -type f)
     if [ "$missing" -gt 0 ]; then fail=1; warn "$missing file(s) lack a security.selinux label"; fi
+    if [ "$badlabel" -gt 0 ]; then
+      fail=1; warn "$badlabel file(s) carry a label their own file_contexts does not assign"
+    fi
+    checks+=("labels(${#EXPECT[@]} resolvable)")
+    [ -n "$ctxfile" ] && rm -f "$ctxfile"
+    [ "$have_matchpathcon" = 1 ] || skipped+=("label-resolution(no matchpathcon)")
   else
     warn "getfattr missing: SELinux label check skipped"
+    skipped+=("labels(no getfattr)")
   fi
 
   # layout: the files the boot chain needs before anything else can run
@@ -2279,24 +3175,95 @@ cmd_verify(){
     warn "usable: no SystemUI in the image (install aosp-ui@N for a status bar, launcher and settings)"
   fi
 
-  # fs_config spot checks (from build metadata when present)
+  # --- fs_config: the image must match what the build said it intended
   local meta="${img}.bedrock-meta.json"
-  if [ -f "$meta" ]; then
-    local want
-    want="$(stat -c '%u:%g:%a' "$ROOTD/bin/init" 2>/dev/null || printf '')"
-    if [ "$want" != "0:0:755" ] && [ -n "$want" ]; then fail=1; warn "fs_config: /bin/init is $want, expected 0:0:755"; fi
+  local fscf=""
+  for f in "${img}.bedrock-fs_config" "$(dirname "$img")/fs_config" "$(dirname "$img")/system.img.bedrock-fs_config"; do
+    [ -f "$f" ] && { fscf="$f"; break; }
+  done
+  if [ -z "$fscf" ]; then
+    skipped+=("fs_config(no .bedrock-fs_config next to the image)")
+  else
+    local no_owner=0 mperm=0 mown=0 mseen=0
+    # a fuse mount presents every file as the mounting user, so uid/gid can
+    # only be compared against the image when we can actually read them
+    [ "$(id -u)" = 0 ] || no_owner=1
+    while read -r f uid gid mode rest; do
+      [ -n "$f" ] || continue
+      case "$f" in \#*) continue ;; esac
+      if [ ! -e "$ROOTD/$f" ]; then
+        mperm=$((mperm + 1)); [ "$mperm" -le 5 ] && warn "fs_config: $f is in fs_config but not in the image"
+        continue
+      fi
+      mseen=$((mseen + 1))
+      local got
+      if [ -L "$ROOTD/$f" ]; then
+        [ "$mode" = 777 ] || mperm=$((mperm + 1))
+        continue
+      fi
+      got="$(stat -c '%a' "$ROOTD/$f" 2>/dev/null || printf '')"
+      if [ "$got" != "$mode" ]; then
+        mperm=$((mperm + 1))
+        [ "$mperm" -le 5 ] && warn "fs_config: $f is mode $got, build said $mode"
+      fi
+      if [ "$no_owner" = 0 ]; then
+        local gw
+        gw="$(stat -c '%u %g' "$ROOTD/$f" 2>/dev/null || printf '')"
+        if [ "$gw" != "$uid $gid" ]; then
+          mown=$((mown + 1))
+          [ "$mown" -le 5 ] && warn "fs_config: $f is $gw, build said $uid $gid"
+        fi
+      fi
+    done < "$fscf"
+    if [ "$mperm" -gt 0 ]; then fail=1; warn "$mperm path(s) differ from the recorded fs_config in mode (or are missing)"; fi
+    if [ "$mown" -gt 0 ]; then fail=1; warn "$mown path(s) differ from the recorded fs_config in ownership"; fi
+    checks+=("fs_config($mseen paths)")
+    [ "$(id -u)" = 0 ] || skipped+=("fs_config-ownership(needs root to read uid/gid from the image)")
+  fi
+
+  # --- identity: one fingerprint, and it describes this Android version
+  local -a bprops=()
+  while IFS= read -r f; do [ -n "$f" ] && bprops+=("$f"); done \
+    < <(find "$ROOTD" -maxdepth 3 -name build.prop -type f 2>/dev/null | LC_ALL=C sort)
+  if [ ${#bprops[@]} -gt 0 ]; then
+    local fp0="" rel="" fpx
+    fp0="$(sed -n 's/^ro.build.fingerprint=//p' "${bprops[0]}" | tail -n1)"
+    rel="$(sed -n 's/^ro.build.version.release=//p' "${bprops[0]}" | tail -n1)"
+    if [ -n "$fp0" ]; then
+      for f in "${bprops[@]}"; do
+        fpx="$(sed -n 's/^ro.build.fingerprint=//p' "$f" | tail -n1)"
+        [ -n "$fpx" ] && [ "$fpx" != "$fp0" ] && { fail=1; warn "identity: ${f#"$ROOTD"} says $fpx, ${bprops[0]#"$ROOTD"} says $fp0"; }
+        case "$fp0" in
+          *:*/*:*) ;;
+          *) fail=1; warn "identity: ro.build.fingerprint '$fp0' is not brand/product/device:release/id/inc:type/tags" ;;
+        esac
+      done
+      checks+=("identity")
+    fi
+    if [ -f "$meta" ]; then
+      local mrel; mrel="$(jq -r '.android_version // ""' "$meta" 2>/dev/null || printf '')"
+      if [ -n "$mrel" ] && [ "$mrel" != none ] && [ -n "$rel" ] && [ "$mrel" != "$rel" ]; then
+        fail=1; warn "identity: build.prop says Android $rel, the build metadata says $mrel"
+      fi
+    fi
   fi
 
   _unmount_image "$mnt"
   rm -rf "$mnt" 2>/dev/null || true
   [ -z "${_MOUNT_TMP:-}" ] || rm -f "$_MOUNT_TMP"
   trap - EXIT
+  local summary
+  summary="ran: ${checks[*]:-none}"
+  [ ${#skipped[@]} -gt 0 ] && summary="$summary; skipped: ${skipped[*]}"
   if [ "$fail" = 0 ]; then
     say "verify OK: $img"
-    [ "${JSON_OUT:-0}" = 1 ] && printf '{"ok":true,"image":"%s"}\n' "$img"
+    say "  $summary"
+    [ "${JSON_OUT:-0}" = 1 ] && printf '{"ok":true,"image":"%s","checks":%s,"skipped":%s}\n' \
+      "$img" "$(printf '%s' "${checks[*]:-}" | jq -Rc 'split(" ")|map(select(.!=""))')" \
+      "$(printf '%s' "${skipped[*]:-}" | jq -Rc 'split(" ")|map(select(.!=""))')"
     return 0
   fi
-  die "verification FAILED for $img" "$EX_VERIFY"
+  die "verification FAILED for $img ($summary)" "$EX_VERIFY"
 }
 
 # ===================================================================== diff
