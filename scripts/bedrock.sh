@@ -1919,14 +1919,21 @@ cmd_build(){
   fi
   if [ -n "$gsi_url" ]; then
     case "$gsi_url" in
+      file://*)
+        # names a local file; say so now if it is not there, instead of
+        # letting the grabber treat a missing file:// as a remote source
+        # and curl it.
+        local fp; fp="${gsi_url#file://localhost}"; fp="${fp#file://}"
+        case "$fp" in *%*) ;; *) [ -f "$fp" ] || die "--gsi: no such file: $gsi_url" ;; esac
+        ;;
       *://*) ;;
-      /*|./*|../*|~*)
-        # a path is what a local GSI looks like; keep it absolute for the grabber
+      *)
+        # a path is what a local GSI looks like (absolute, ./relative,
+        # bare relative, ~-prefixed); keep it absolute for the grabber
         local p; p="${gsi_url/#\~/$HOME}"
-        [ -e "$p" ] || die "--gsi: no such file: $gsi_url"
+        [ -f "$p" ] || die "--gsi: no such file: $gsi_url"
         gsi_url="file://$(cd "$(dirname "$p")" && printf '%s/%s' "$PWD" "$(basename "$p")")"
         ;;
-      *) die "--gsi expects a URL (https://..., file://...) or a path to a .zip/.img (got '$gsi_url')" ;;
     esac
   fi
 
@@ -2003,7 +2010,10 @@ cmd_build(){
         grabsrc="$(jq -c --arg s "$sname" '.[$s] // empty' "$BEDROCK_REPOS_DIR/$pkgrepo/sources.json")"
         [ -n "$grabsrc" ] || die "source '$sname' (package $pkgname) is not defined in repo '$pkgrepo' sources.toml"
       fi
-      srckind="$(jq -r .kind <<< "$grabsrc")"
+      # kind may be omitted when the grabber names it (sources.toml entries
+      # that only say grabber = "gsi"); without the fallback srckind is the
+      # string "null" and the --gsi override below never fires.
+      srckind="$(jq -r '.kind // .grabber // ""' <<< "$grabsrc")"
       srcurl="$(jq -r '.url // ""' <<< "$grabsrc")"
       srcsha="$(jq -r '.sha256 // ""' <<< "$grabsrc")"
       local user_gsi=0
@@ -2083,7 +2093,7 @@ cmd_build(){
             GRAB_EXCLUDE="$gexc" \
             GRAB_ARGS="$gargs" \
             GRAB_META="$GRABMETA/$pkgname@$pkgver.g$j" \
-            BEDROCK_ALLOW_UNPINNED="$([ "${_ALLOW_UNPINNED:-0}" = 1 ] && printf 1 || printf '%s' "${BEDROCK_ALLOW_UNPINNED:-0}")" \
+            BEDROCK_ALLOW_UNPINNED="$([ "${_ALLOW_UNPINNED:-0}" = 1 ] || [ "$user_gsi" = 1 ] && printf 1 || printf '%s' "${BEDROCK_ALLOW_UNPINNED:-0}")" \
             ANDROID_VERSION="$pkgver" \
             OUT="$OUTDIR" \
             CACHE="$BEDROCK_CACHE" \
