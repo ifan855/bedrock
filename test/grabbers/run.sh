@@ -4,9 +4,10 @@
 # Two sections, because they verify different things:
 #
 #   1. "extract backend, stubbed" runs everywhere: a stub debugfs stands in for
-#      the real one and answers the three commands the grabber uses (stat,
-#      ls -p, rdump) from a manifest. That is how the extraction path, the
-#      ownership it declares, and the resolution rules are tested without
+#      the real one and answers the commands the grabber uses (stat, rdump, and
+#      a "-f" command file of stats) from a manifest, including file
+#      capabilities. That is how the extraction path, the ownership and
+#      capabilities it declares, and the resolution rules are tested without
 #      e2fsprogs, root or FUSE.
 #   2. "real tools" needs mke2fs: a fixture ext4 GSI, read with the real
 #      extractor and (when FUSE is present) the mount backend. It is skipped
@@ -40,61 +41,76 @@ printf '#!/system/bin/sh\necho init\n' > "$FS/bin/init"
 printf 'ro.build.version.release=18\n' > "$FS/etc/build.prop"
 printf 'extra\n' > "$FS/etc/extra.conf"
 printf 'placeholder\n' > "$FS/priv-app/Foo/Foo.apk"
-printf 'bin\t0\t0\t040755\nbin/init\t0\t2000\t0100755\netc\t0\t0\t040755\netc/build.prop\t0\t0\t0100644\netc/extra.conf\t0\t1000\t0100640\npriv-app\t0\t0\t040755\npriv-app/Foo\t0\t0\t040755\npriv-app/Foo/Foo.apk\t0\t0\t0100644\n' > "$FS/.meta"
+printf '#!/system/bin/toybox\n' > "$FS/bin/toybox"
+printf 'bin\t0\t0\t040755\nbin/init\t0\t2000\t0100755\nbin/toybox\t0\t0\t0100755\netc\t0\t0\t040755\netc/build.prop\t0\t0\t0100644\netc/extra.conf\t0\t1000\t0100640\npriv-app\t0\t0\t040755\npriv-app/Foo\t0\t0\t040755\npriv-app/Foo/Foo.apk\t0\t0\t0100644\n' > "$FS/.meta"
+# cap_net_bind_service (0x1000), vfs_cap_revision_2: the blob an ext4 inode
+# carries in security.capability, which no unprivileged copy can reproduce
+printf 'bin/toybox\t01 00 00 02 00 10 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n' > "$FS/.caps"
 
 cat > "$WORK/stub/debugfs" <<'STUB'
 #!/usr/bin/env bash
-# stub debugfs: the three commands grabbers/gsi.sh uses, answered from a model.
+# stub debugfs: the commands grabbers/gsi.sh uses, answered from a model.
+#   -f FILE   run a command file, echoing each command the way the real one does
+#   -R CMD    run one command
+# The echo is part of the contract: the grabber's batched stat pass finds each
+# path in the "debugfs: stat "<path>"" line that precedes its output.
 set -euo pipefail
-model="${STUB_FS:?}"; img=""; cmd=""
+model="${STUB_FS:?}"; img=""; cmd=""; batch=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -R) cmd="$2"; shift 2 ;;
+    -f) batch="$2"; shift 2 ;;
+    -w) shift ;;
     *)  img="$1"; shift ;;
   esac
 done
 [ -f "$img" ] || { echo "debugfs: no such image" >&2; exit 1; }
-[ -n "$cmd" ] || exit 1
 trim(){ local p="${1#./}"; case "$p" in "."|"/") p="." ;; *) p="${p#/}" ;; esac; printf '%s' "$p"; }
 attr_of(){ awk -F'\t' -v p="$(trim "$1")" '$1==p{print $2"\t"$3"\t"$4; f=1} END{if(!f) print "0\t0\t0644"}' "$model/.meta"; }
 ino_of(){ awk -F'\t' -v p="$(trim "$1")" '$1==p{print 100+NR; f=1} END{if(!f) print 999}' "$model/.meta"; }
-case "$cmd" in
-  stat\ *)
-    rel="$(trim "$(printf '%s' "$cmd" | sed 's/^stat "\(.*\)"$/\1/')")"
-    if [ "$rel" != "." ] && [ ! -e "$model/$rel" ]; then
-      echo "stat: File not found by ext2_lookup" >&2; exit 1
-    fi
-    read -r uid gid mode <<< "$(attr_of "$rel")"
-    # real debugfs prints "Mode:  0%03o": permission bits only, four digits
-    printf 'Inode: 2   Type: regular    Mode:  0%03o   Flags: 0x0\nUser: %5s   Group: %5s   Size: 0\n' \
-      "$(( 8#${mode} & 07777 ))" "$uid" "$gid"
-    ;;
-  ls\ -p\ *)
-    rel="$(trim "$(printf '%s' "$cmd" | sed 's/^ls -p "\(.*\)"$/\1/')")"
-    [ -d "$model/$rel" ] || { echo "ls: File not found by ext2_lookup" >&2; exit 1; }
-    for e in "$model/$rel"/* "$model/$rel"/.[!.]*; do
-      [ -e "$e" ] || continue
-      nm="$(basename "$e")"
-      er="$rel"; [ "$er" = "." ] && er="" || er="$er/"
-      read -r uid gid mode <<< "$(attr_of "$er$nm")"
-      if [ -d "$e" ]; then
-        printf '/%s/%s/%s/%s/%s//\n' "$(ino_of "$er$nm")" "$mode" "$uid" "$gid" "$nm"
-      else
-        printf '/%s/%s/%s/%s/%s/%s/\n' "$(ino_of "$er$nm")" "$mode" "$uid" "$gid" "$nm" "$(stat -c %s "$e")"
+caps_of(){ awk -F'\t' -v p="$(trim "$1")" '$1==p{print $2}' "$model/.caps" 2>/dev/null || true; }
+run(){ # one command, prints what the real debugfs would print
+  case "$1" in
+    stat\ *)
+      local rel uid gid mode cap
+      rel="$(trim "$(printf '%s' "$1" | sed 's/^stat "\(.*\)"$/\1/')")"
+      if [ "$rel" != "." ] && [ ! -e "$model/$rel" ]; then
+        echo "stat: File not found by ext2_lookup" >&2; return 1
       fi
-    done
-    ;;
-  rdump\ *)
-    src="$(printf '%s' "$cmd" | sed 's/^rdump "\([^"]*\)" "\(.*\)"$/\1/')"
-    dst="$(printf '%s' "$cmd" | sed 's/^rdump "\([^"]*\)" "\(.*\)"$/\2/')"
-    rel="$(trim "$src")"
-    [ -e "$model/$rel" ] || { echo "rdump: File not found" >&2; exit 1; }
-    mkdir -p "$dst"
-    if [ "$rel" = "." ]; then cp -a "$model/." "$dst/"; rm -f "$dst/.meta"
-    else cp -a "$model/$rel" "$dst/"; fi
-    ;;
-  *) echo "stub debugfs: unsupported command: $cmd" >&2; exit 1 ;;
-esac
+      read -r uid gid mode <<< "$(attr_of "$rel")"
+      # real debugfs prints "Mode:  0%03o": permission bits only, four digits
+      printf 'Inode: %s   Type: regular    Mode:  0%03o   Flags: 0x0\nUser: %5s   Group: %5s   Size: 0\n' \
+        "$(ino_of "$rel")" "$(( 8#${mode} & 07777 ))" "$uid" "$gid"
+      cap="$(caps_of "$rel")"
+      if [ -n "$cap" ]; then
+        printf 'Extended attributes:\n  security.capability (20) = %s \n' "$cap"
+      fi
+      ;;
+    rdump\ *)
+      local src dst rel
+      src="$(printf '%s' "$1" | sed 's/^rdump "\([^"]*\)" "\(.*\)"$/\1/')"
+      dst="$(printf '%s' "$1" | sed 's/^rdump "\([^"]*\)" "\(.*\)"$/\2/')"
+      rel="$(trim "$src")"
+      [ -e "$model/$rel" ] || { echo "rdump: File not found" >&2; return 1; }
+      mkdir -p "$dst"
+      if [ "$rel" = "." ]; then cp -a "$model/." "$dst/"; rm -f "$dst/.meta" "$dst/.caps"
+      else cp -a "$model/$rel" "$dst/"; fi
+      ;;
+    *) echo "stub debugfs: unsupported command: $1" >&2; return 1 ;;
+  esac
+}
+if [ -n "$batch" ]; then
+  # like the real thing: run every command, report "file not found" and carry on
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    printf 'debugfs: %s\n' "$line"
+    run "$line" || true
+  done < "$batch"
+  exit 0
+fi
+[ -n "$cmd" ] || exit 1
+printf 'debugfs: %s\n' "$cmd" >&2
+run "$cmd"
 STUB
 chmod 0755 "$WORK/stub/debugfs"
 
@@ -144,6 +160,14 @@ if grab /system/priv-app /system/priv-app tree \
   pass "nested paths carry their own uid/gid/mode"
 else
   fail "nested grab wrong"; show "$WORK/grab.log"
+fi
+
+echo "-- extract backend: file capabilities come with the ownership"
+if grab /system/bin /system/bin tree \
+   && grep -qx "toybox 0 0 0755 capabilities=0x00001000" "$WORK/out.meta"; then
+  pass "capability declared as capabilities=0x00001000"
+else
+  fail "capability lost: $(tr '\n' ' ' < "$WORK/out.meta" 2>/dev/null)"
 fi
 
 echo "-- extract backend: include filter still applies"
@@ -216,7 +240,24 @@ if command -v setfattr >/dev/null 2>&1; then
   setfattr -n security.selinux -v "u:object_r:system_file:s0" "$FIX/bin/init" 2>/dev/null || true
 fi
 
+printf '#!/system/bin/toybox\n' > "$FIX/bin/toybox"
+chmod 0755 "$FIX/bin/toybox"
 mke2fs -q -F -t ext4 -b 4096 -d "$FIX" "$WORK/real.img" 8192
+
+# A capability is an inode xattr, so it can only be planted in the image (and
+# only root could set it on the extracted copy). vfs_cap_data is five u32:
+# magic_etc, permitted[0], inheritable[0], permitted[1], inheritable[1].
+python3 - "$WORK/cap.bin" <<'PY'
+import struct, sys
+# revision 2, effective bit set, permitted = cap_net_bind_service (1 << 12)
+open(sys.argv[1], "wb").write(struct.pack("<IIIII", 0x02000001, 0x00001000, 0, 0, 0))
+PY
+if debugfs -w -R "ea_set -f $WORK/cap.bin /bin/toybox security.capability" "$WORK/real.img" >/dev/null 2>&1; then
+  CAPS_PLANTED=1
+else
+  CAPS_PLANTED=0
+  echo "  note: could not plant a capability in the fixture image; caps not checked"
+fi
 REAL_SHA="$(sha256sum "$WORK/real.img" | awk '{print $1}')"
 
 rgrab(){ # FROM TO MODE [env...]
@@ -248,6 +289,14 @@ if rgrab /system/bin /system/bin tree; then
     pass "real image: uid/gid/mode declared ($WANT)"
   else
     fail "real image: ownership not declared (want '$WANT'): $(tr '\n' ' ' < "$WORK/rout.meta")"
+  fi
+  WANT="toybox $(stat -c %u "$FIX/bin/toybox") $(stat -c %g "$FIX/bin/toybox") 0755 capabilities=0x00001000"
+  if [ "${CAPS_PLANTED:-0}" != 1 ]; then
+    echo "  note: capability not planted; declaration not checked"
+  elif grep -qx "$WANT" "$WORK/rout.meta"; then
+    pass "real image: capability declared ($WANT)"
+  else
+    fail "real image: capability lost (want '$WANT'): $(tr '\n' ' ' < "$WORK/rout.meta")"
   fi
 else
   fail "real image: grab failed"; show "$WORK/real.log"
