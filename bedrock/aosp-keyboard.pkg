@@ -72,11 +72,48 @@ to           = "/system/lib64"
 type         = "tree"
 install_mode = "tracked"
 include      = ["libjni_latinime*"]
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:$version"
 from         = "/system/lib"
 to           = "/system/lib"
+type         = "tree"
+install_mode = "tracked"
+include      = ["libjni_latinime*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+install_mode = "tracked"
+include      = ["libjni_latinime*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
+type         = "tree"
+install_mode = "tracked"
+include      = ["libjni_latinime*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+install_mode = "tracked"
+include      = ["libjni_latinime*"]
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
 type         = "tree"
 install_mode = "tracked"
 include      = ["libjni_latinime*"]
