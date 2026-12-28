@@ -436,8 +436,9 @@ if command -v mke2fs >/dev/null 2>&1; then
     fail "device-root ext4: grab"; show "$WORK/real-d.log"
   fi
   # the fixture image carries the build user's own ids (mke2fs -d cannot chown
-  # unprivileged), so the numbers to expect are whatever the fixture has
-  WANT_DOT=". $(stat -c %u "$FIXD/system/bin") $(stat -c %g "$FIXD/system/bin") 0775"
+  # unprivileged), so the numbers to expect are whatever the fixture has; the
+  # directory's mode depends on the creating umask, so read it back too
+  WANT_DOT=". $(stat -c %u "$FIXD/system/bin") $(stat -c %g "$FIXD/system/bin") 0$(stat -c %a "$FIXD/system/bin")"
   WANT="init $(stat -c %u "$FIXD/system/bin/init") $(stat -c %g "$FIXD/system/bin/init") 0755"
   if grep -qx "$WANT_DOT" "$WORK/rout-d.meta" 2>/dev/null \
      && grep -qx "$WANT" "$WORK/rout-d.meta" 2>/dev/null; then
