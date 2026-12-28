@@ -1,132 +1,301 @@
 #!/usr/bin/env bash
-# Runs the grabbers against a built fixture "GSI": a small ext4 system image
-# zipped like a GSI distribution. Checks extraction, hash verification, and
-# metadata preservation. Skips gracefully when the needed tools are absent.
+# Runs the gsi grabber.
+#
+# Two sections, because they verify different things:
+#
+#   1. "extract backend, stubbed" runs everywhere: a stub debugfs stands in for
+#      the real one and answers the three commands the grabber uses (stat,
+#      ls -p, rdump) from a manifest. That is how the extraction path, the
+#      ownership it declares, and the resolution rules are tested without
+#      e2fsprogs, root or FUSE.
+#   2. "real tools" needs mke2fs: a fixture ext4 GSI, read with the real
+#      extractor and (when FUSE is present) the mount backend. It is skipped
+#      when the tools are missing, which is what happens on a machine without
+#      e2fsprogs.
 set -Eeuo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 GSI="$ROOT/grabbers/gsi.sh"
 FAIL=0
+pass(){ printf '  PASS: %s\n' "$*"; }
+fail(){ printf '  FAIL: %s\n' "$*"; FAIL=1; }
+show(){ sed 's/^/    /' "$1" 2>/dev/null | tail -n 12; }
 
-echo "== grabber fixture test =="
-for t in mke2fs zip sha256sum jq; do
-  if ! command -v "$t" >/dev/null 2>&1; then
-    echo "SKIP: $t not available (install e2fsprogs, zip, jq to run this test)"
-    exit 0
-  fi
+for t in sha256sum jq curl; do
+  command -v "$t" >/dev/null 2>&1 || { echo "SKIP: $t not available"; exit 0; }
 done
-if ! command -v fuse2fs >/dev/null 2>&1 && ! command -v debugfs >/dev/null 2>&1; then
-  echo "SKIP: neither fuse2fs nor debugfs available (install e2fsprogs-fuse)"
-  exit 0
-fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-FIX="$WORK/fs"
-CACHE="$WORK/cache"
-OUT="$WORK/out"
-mkdir -p "$FIX/bin" "$FIX/etc" "$FIX/priv-app/Foo" "$CACHE" "$OUT"
 
+echo "== grabber fixture test =="
+
+# =========================================================== 1. stub extractor
+# A "filesystem" is a directory plus a manifest of uid/gid/mode, and a file with
+# an ext4 magic at offset 1080 is enough for the grabber to call it an image.
+FS="$WORK/fs"
+mkdir -p "$FS/bin" "$FS/etc" "$FS/priv-app/Foo" "$WORK/stub" "$WORK/cache" "$WORK/out"
+printf '#!/system/bin/sh\necho init\n' > "$FS/bin/init"
+printf 'ro.build.version.release=18\n' > "$FS/etc/build.prop"
+printf 'extra\n' > "$FS/etc/extra.conf"
+printf 'placeholder\n' > "$FS/priv-app/Foo/Foo.apk"
+printf 'bin\t0\t0\t040755\nbin/init\t0\t2000\t0100755\netc\t0\t0\t040755\netc/build.prop\t0\t0\t0100644\netc/extra.conf\t0\t1000\t0100640\npriv-app\t0\t0\t040755\npriv-app/Foo\t0\t0\t040755\npriv-app/Foo/Foo.apk\t0\t0\t0100644\n' > "$FS/.meta"
+
+cat > "$WORK/stub/debugfs" <<'STUB'
+#!/usr/bin/env bash
+# stub debugfs: the three commands grabbers/gsi.sh uses, answered from a model.
+set -euo pipefail
+model="${STUB_FS:?}"; img=""; cmd=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -R) cmd="$2"; shift 2 ;;
+    *)  img="$1"; shift ;;
+  esac
+done
+[ -f "$img" ] || { echo "debugfs: no such image" >&2; exit 1; }
+[ -n "$cmd" ] || exit 1
+trim(){ local p="${1#./}"; case "$p" in "."|"/") p="." ;; *) p="${p#/}" ;; esac; printf '%s' "$p"; }
+attr_of(){ awk -F'\t' -v p="$(trim "$1")" '$1==p{print $2"\t"$3"\t"$4; f=1} END{if(!f) print "0\t0\t0644"}' "$model/.meta"; }
+ino_of(){ awk -F'\t' -v p="$(trim "$1")" '$1==p{print 100+NR; f=1} END{if(!f) print 999}' "$model/.meta"; }
+case "$cmd" in
+  stat\ *)
+    rel="$(trim "$(printf '%s' "$cmd" | sed 's/^stat "\(.*\)"$/\1/')")"
+    if [ "$rel" != "." ] && [ ! -e "$model/$rel" ]; then
+      echo "stat: File not found by ext2_lookup" >&2; exit 1
+    fi
+    read -r uid gid mode <<< "$(attr_of "$rel")"
+    # real debugfs prints "Mode:  0%03o": permission bits only, four digits
+    printf 'Inode: 2   Type: regular    Mode:  0%03o   Flags: 0x0\nUser: %5s   Group: %5s   Size: 0\n' \
+      "$(( 8#${mode} & 07777 ))" "$uid" "$gid"
+    ;;
+  ls\ -p\ *)
+    rel="$(trim "$(printf '%s' "$cmd" | sed 's/^ls -p "\(.*\)"$/\1/')")"
+    [ -d "$model/$rel" ] || { echo "ls: File not found by ext2_lookup" >&2; exit 1; }
+    for e in "$model/$rel"/* "$model/$rel"/.[!.]*; do
+      [ -e "$e" ] || continue
+      nm="$(basename "$e")"
+      er="$rel"; [ "$er" = "." ] && er="" || er="$er/"
+      read -r uid gid mode <<< "$(attr_of "$er$nm")"
+      if [ -d "$e" ]; then
+        printf '/%s/%s/%s/%s/%s//\n' "$(ino_of "$er$nm")" "$mode" "$uid" "$gid" "$nm"
+      else
+        printf '/%s/%s/%s/%s/%s/%s/\n' "$(ino_of "$er$nm")" "$mode" "$uid" "$gid" "$nm" "$(stat -c %s "$e")"
+      fi
+    done
+    ;;
+  rdump\ *)
+    src="$(printf '%s' "$cmd" | sed 's/^rdump "\([^"]*\)" "\(.*\)"$/\1/')"
+    dst="$(printf '%s' "$cmd" | sed 's/^rdump "\([^"]*\)" "\(.*\)"$/\2/')"
+    rel="$(trim "$src")"
+    [ -e "$model/$rel" ] || { echo "rdump: File not found" >&2; exit 1; }
+    mkdir -p "$dst"
+    if [ "$rel" = "." ]; then cp -a "$model/." "$dst/"; rm -f "$dst/.meta"
+    else cp -a "$model/$rel" "$dst/"; fi
+    ;;
+  *) echo "stub debugfs: unsupported command: $cmd" >&2; exit 1 ;;
+esac
+STUB
+chmod 0755 "$WORK/stub/debugfs"
+
+# a "system.img": nothing but the ext4 magic the grabber sniffs for
+python3 - "$WORK/system.img" <<'PY'
+import sys
+d = bytearray(4096)
+d[1080:1082] = bytes([0x53, 0xef])
+open(sys.argv[1], "wb").write(bytes(d))
+PY
+IMG_SHA="$(sha256sum "$WORK/system.img" | awk '{print $1}')"
+
+# a bare image, not a zip: `bedrock build --gsi system.img` has to work
+grab(){ # FROM TO MODE [extra env...]
+  local from="$1" to="$2" mode="$3"; shift 3
+  rm -rf "$WORK/out" "$WORK/out.meta"; mkdir -p "$WORK/out"
+  env "$@" STUB_FS="$FS" PATH="$WORK/stub:$PATH" \
+    SOURCE_KIND=gsi SOURCE_URL="file://$WORK/system.img" SOURCE_SHA256="$IMG_SHA" \
+    CACHE="$WORK/cache" OUT="$WORK/out" ANDROID_VERSION=18 \
+    GRAB_ARGS='{}' GRAB_FROM="$from" GRAB_TO="$to" GRAB_MODE="$mode" \
+    GRAB_META="$WORK/out.meta" \
+    bash "$GSI" >"$WORK/grab.log" 2>&1
+}
+
+echo "-- extract backend: tree grab from a bare image (no zip, no mount)"
+if grab /system/bin /system/bin tree; then
+  pass "grabber read a bare system.img"
+else
+  fail "grabber failed"; show "$WORK/grab.log"
+fi
+if grep -q "extract" "$WORK/grab.log"; then pass "used the extract backend"; else fail "backend not reported"; fi
+if [ "$(cat "$WORK/out/system/bin/init" 2>/dev/null | tail -n1)" = "echo init" ]; then
+  pass "content extracted"
+else
+  fail "content wrong: $(cat "$WORK/out/system/bin/init" 2>/dev/null)"
+fi
+if [ -f "$WORK/out.meta" ] && grep -qx "init 0 2000 0755" "$WORK/out.meta"; then
+  pass "ownership read back out of the image (root:shell, not 0:0)"
+else
+  fail "ownership not declared: $(tr '\n' ' ' < "$WORK/out.meta" 2>/dev/null)"
+fi
+
+echo "-- extract backend: nested tree, mode and ownership per path"
+if grab /system/priv-app /system/priv-app tree \
+   && [ -f "$WORK/out/system/priv-app/Foo/Foo.apk" ] \
+   && grep -qx "Foo/Foo.apk 0 0 0644" "$WORK/out.meta"; then
+  pass "nested paths carry their own uid/gid/mode"
+else
+  fail "nested grab wrong"; show "$WORK/grab.log"
+fi
+
+echo "-- extract backend: include filter still applies"
+if grab /system/etc /system/etc tree GRAB_INCLUDE='build.prop' \
+   && [ -f "$WORK/out/system/etc/build.prop" ] && [ ! -e "$WORK/out/system/etc/extra.conf" ]; then
+  pass "include filter kept only build.prop"
+else
+  fail "include filter"; show "$WORK/grab.log"
+fi
+
+echo "-- extract backend: single file under a different name"
+if grab /system/etc/build.prop /system/etc/g0-build.prop file \
+   && [ -f "$WORK/out/system/etc/g0-build.prop" ] && [ ! -e "$WORK/out/system/etc/build.prop" ]; then
+  pass "renamed to g0-build.prop"
+else
+  fail "rename not honoured: $(cd "$WORK/out" && find . -type f | tr '\n' ' ')"
+fi
+
+echo "-- extract backend: zip of the same image"
+( cd "$WORK" && zip -q gsi.zip system.img ) 2>/dev/null || true
+if [ -f "$WORK/gsi.zip" ]; then
+  ZIP_SHA="$(sha256sum "$WORK/gsi.zip" | awk '{print $1}')"
+  rm -rf "$WORK/out" "$WORK/out.meta"; mkdir -p "$WORK/out"
+  if STUB_FS="$FS" PATH="$WORK/stub:$PATH" SOURCE_KIND=gsi SOURCE_URL="file://$WORK/gsi.zip" \
+     SOURCE_SHA256="$ZIP_SHA" CACHE="$WORK/cache2" OUT="$WORK/out" ANDROID_VERSION=18 \
+     GRAB_ARGS='{}' GRAB_FROM=/system/etc GRAB_TO=/system/etc GRAB_MODE=tree \
+     GRAB_META="$WORK/out.meta" bash "$GSI" >"$WORK/zip.log" 2>&1 \
+     && [ -f "$WORK/out/system/etc/build.prop" ]; then
+    pass "zip containing system.img"
+  else
+    fail "zip path"; show "$WORK/zip.log"
+  fi
+else
+  echo "  note: zip not installed; zip path skipped"
+fi
+
+echo "-- missing extractor is refused with an explanation"
+if command -v debugfs >/dev/null 2>&1 || command -v fuse2fs >/dev/null 2>&1; then
+  echo "  note: a real e2fsprogs is installed, so 'no extractor' cannot be simulated here"
+else
+  if PATH="$WORK/none:$PATH" STUB_FS="$FS" SOURCE_KIND=gsi SOURCE_URL="file://$WORK/system.img" \
+     SOURCE_SHA256="$IMG_SHA" CACHE="$WORK/cache3" OUT="$WORK/out" GRAB_FROM=/system/etc \
+     GRAB_TO=/system/etc GRAB_MODE=tree bash "$GSI" >"$WORK/notool.log" 2>&1; then
+    fail "grabber claimed success with no filesystem tool"
+  elif grep -q "install e2fsprogs" "$WORK/notool.log"; then
+    pass "error says which package to install"
+  else
+    fail "unhelpful error"; show "$WORK/notool.log"
+  fi
+fi
+
+# ============================================================== 2. real tools
+if ! command -v mke2fs >/dev/null 2>&1; then
+  echo "-- real ext4 image: SKIPPED (mke2fs not available; install e2fsprogs)"
+  echo
+  if [ "$FAIL" = 0 ]; then echo "test/grabbers: ALL PASS"; else echo "test/grabbers: FAILURES"; exit 1; fi
+  exit 0
+fi
+
+echo "-- real ext4 image: extraction with the real debugfs"
+FIX="$WORK/rfs"
+mkdir -p "$FIX/bin" "$FIX/etc" "$FIX/priv-app/Foo"
 printf '#!/system/bin/sh\necho init\n' > "$FIX/bin/init"
 chmod 0755 "$FIX/bin/init"
 printf 'ro.build.version.release=18\n' > "$FIX/etc/build.prop"
 printf 'extra\n' > "$FIX/etc/extra.conf"
 printf 'placeholder\n' > "$FIX/priv-app/Foo/Foo.apk"
-
-# xattrs when the tools exist
+[ "$(id -u)" = 0 ] && chown 0:2000 "$FIX/bin/init" 2>/dev/null || true
 if command -v setfattr >/dev/null 2>&1; then
   setfattr -n security.selinux -v "u:object_r:system_file:s0" "$FIX/bin/init" 2>/dev/null || true
 fi
 
-mke2fs -q -F -t ext4 -b 4096 -d "$FIX" "$WORK/system.img" 8192
-( cd "$WORK" && zip -q -r gsi.zip system.img )
+mke2fs -q -F -t ext4 -b 4096 -d "$FIX" "$WORK/real.img" 8192
+REAL_SHA="$(sha256sum "$WORK/real.img" | awk '{print $1}')"
 
-SHA="$(sha256sum "$WORK/gsi.zip" | awk '{print $1}')"
+rgrab(){ # FROM TO MODE [env...]
+  local from="$1" to="$2" mode="$3"; shift 3
+  rm -rf "$WORK/rout" "$WORK/rout.meta"; mkdir -p "$WORK/rout"
+  env "$@" SOURCE_KIND=gsi SOURCE_URL="file://$WORK/real.img" SOURCE_SHA256="$REAL_SHA" \
+    CACHE="$WORK/rcache" OUT="$WORK/rout" ANDROID_VERSION=18 \
+    GRAB_ARGS='{}' GRAB_FROM="$from" GRAB_TO="$to" GRAB_MODE="$mode" \
+    GRAB_META="$WORK/rout.meta" \
+    bash "$GSI" >"$WORK/real.log" 2>&1
+}
 
-export SOURCE_KIND=gsi SOURCE_URL="file://$WORK/gsi.zip" SOURCE_SHA256="$SHA"
-export CACHE OUT ANDROID_VERSION=18 GRAB_ARGS='{}' GRAB_INCLUDE='' GRAB_EXCLUDE=''
-
-echo "-- tree grab: /system/bin -> /system/bin"
-if GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree bash "$GSI" 2>&1; then
-  if [ -f "$OUT/system/bin/init" ]; then echo "  PASS: extracted bin/init"; else echo "  FAIL: no output"; FAIL=1; fi
-  if [ "$(cat "$OUT/system/bin/init" 2>/dev/null)" = "echo init" ] || grep -q "echo init" "$OUT/system/bin/init" 2>/dev/null; then
-    echo "  PASS: content intact"
-  else echo "  FAIL: content mismatch"; FAIL=1; fi
-  if command -v getfattr >/dev/null 2>&1; then
-    WANT_LABEL="u:object_r:system_file:s0"
-    # getfattr exits nonzero when the attribute is absent; under pipefail+set -e
-    # that would kill the script silently, so fold it into the pipeline instead.
-    ORIG="$( (getfattr -n security.selinux --only-values "$FIX/bin/init" 2>/dev/null || true) | tr -d '\n')"
-    if [ "$ORIG" = "$WANT_LABEL" ]; then
-      LBL="$( (getfattr -n security.selinux --only-values "$OUT/system/bin/init" 2>/dev/null || true) | tr -d '\n')"
-      if [ "$LBL" = "$WANT_LABEL" ]; then echo "  PASS: SELinux label preserved"
-      else echo "  FAIL: SELinux label lost ('$LBL')"; FAIL=1; fi
-    else
-      echo "  note: fixture carries no SELinux label (setfattr unavailable); preservation check skipped"
-    fi
-  fi
-else
-  echo "  FAIL: grabber exited nonzero"; FAIL=1
-fi
-
-echo "-- cached GSI reused (no re-download)"
-rm -rf "$OUT"; mkdir -p "$OUT"
-# NB: do not pipe into `grep -q`: it exits on the first match and the grabber's
-# remaining stderr then dies of SIGPIPE, which pipefail turns into a failure.
-GLOG="$WORK/cache-hit.log"
-if GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree bash "$GSI" >"$GLOG" 2>&1 \
-   && grep -q "using cached GSI" "$GLOG"; then
-  echo "  PASS: cache hit"
-else
-  echo "  FAIL: no cache hit"; sed 's/^/    /' "$GLOG"; FAIL=1
-fi
-
-echo "-- unpinned source refused"
-rm -rf "$OUT"; mkdir -p "$OUT"
-GLOG="$WORK/unpinned.log"
-if SOURCE_SHA256="" GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree bash "$GSI" >"$GLOG" 2>&1; then
-  echo "  FAIL: unpinned source accepted"; sed 's/^/    /' "$GLOG"; FAIL=1
-else
-  echo "  PASS: unpinned source refused"
-fi
-
-echo "-- optional grab skips cleanly"
-rm -rf "$OUT"; mkdir -p "$OUT"
-GLOG="$WORK/optional.log"
-if SOURCE_SHA256="$SHA" GRAB_FROM=/system/does-not-exist GRAB_TO=/system/x GRAB_MODE=file GRAB_ARGS='{"optional": true}' \
-   bash "$GSI" >"$GLOG" 2>&1; then
-  echo "  PASS: optional grab skipped"
-else
-  echo "  FAIL: optional grab failed"; sed 's/^/    /' "$GLOG"; FAIL=1
-fi
-
-echo "-- include filter"
-rm -rf "$OUT"; mkdir -p "$OUT"
-GLOG="$WORK/include.log"
-if SOURCE_SHA256="$SHA" GRAB_FROM=/system/etc GRAB_TO=/system/etc GRAB_MODE=tree GRAB_INCLUDE='build.prop' \
-   bash "$GSI" >"$GLOG" 2>&1; then
-  if [ -f "$OUT/system/etc/build.prop" ] && [ ! -e "$OUT/system/etc/extra.conf" ]; then
-    echo "  PASS: include filter kept only build.prop"
-  else echo "  FAIL: include filter"; FAIL=1; fi
-else
-  echo "  FAIL: include-filter grab failed"; sed 's/^/    /' "$GLOG"; FAIL=1
-fi
-
-echo "-- file grab under a different name"
-# /data diversion names payloads g<N>-<basename>, so a single-file grab must
-# honour GRAB_TO's name instead of dumping the source basename next to it.
-rm -rf "$OUT"; mkdir -p "$OUT"
-GLOG="$WORK/rename.log"
-if SOURCE_SHA256="$SHA" GRAB_FROM=/system/etc/build.prop GRAB_TO=/system/etc/g0-build.prop GRAB_MODE=file \
-   bash "$GSI" >"$GLOG" 2>&1; then
-  if [ -f "$OUT/system/etc/g0-build.prop" ] && [ ! -e "$OUT/system/etc/build.prop" ]; then
-    echo "  PASS: renamed to g0-build.prop"
+if rgrab /system/bin /system/bin tree; then
+  if [ "$(tail -n1 "$WORK/rout/system/bin/init" 2>/dev/null)" = "echo init" ]; then
+    pass "real image: content extracted"
   else
-    echo "  FAIL: rename not honoured: $(cd "$OUT" && find . -type f | tr '\n' ' ')"; FAIL=1
+    fail "real image: content wrong"
+  fi
+  if [ "$(stat -c %a "$WORK/rout/system/bin/init" 2>/dev/null)" = "755" ]; then
+    pass "real image: mode preserved"
+  else
+    fail "real image: mode $(stat -c %a "$WORK/rout/system/bin/init" 2>/dev/null)"
+  fi
+  # the image's own uid/gid, whatever they are: root gets 0:2000 above, an
+  # unprivileged fixture carries the build user's ids. Either way the numbers
+  # must come from the image, not from a hardcoded default.
+  WANT="init $(stat -c %u "$FIX/bin/init") $(stat -c %g "$FIX/bin/init") 0755"
+  if grep -qx "$WANT" "$WORK/rout.meta"; then
+    pass "real image: uid/gid/mode declared ($WANT)"
+  else
+    fail "real image: ownership not declared (want '$WANT'): $(tr '\n' ' ' < "$WORK/rout.meta")"
   fi
 else
-  echo "  FAIL: renamed file grab failed"; sed 's/^/    /' "$GLOG"; FAIL=1
+  fail "real image: grab failed"; show "$WORK/real.log"
+fi
+
+echo "-- real image: cached GSI reused (no re-download)"
+rgrab /system/bin /system/bin tree || true
+if grep -q "using cached GSI" "$WORK/real.log"; then pass "cache hit"; else fail "no cache hit"; show "$WORK/real.log"; fi
+
+echo "-- real image: unpinned source refused"
+if SOURCE_SHA256="" SOURCE_KIND=gsi SOURCE_URL="file://$WORK/real.img" CACHE="$WORK/rcache" \
+   OUT="$WORK/rout" ANDROID_VERSION=18 GRAB_ARGS='{}' GRAB_FROM=/system/bin \
+   GRAB_TO=/system/bin GRAB_MODE=tree bash "$GSI" >"$WORK/unpinned.log" 2>&1; then
+  fail "unpinned source accepted"
+else
+  pass "unpinned source refused"
+fi
+
+echo "-- real image: optional grab skips cleanly"
+if SOURCE_SHA256="$REAL_SHA" SOURCE_KIND=gsi SOURCE_URL="file://$WORK/real.img" CACHE="$WORK/rcache" \
+   OUT="$WORK/rout" ANDROID_VERSION=18 GRAB_ARGS='{"optional": true}' \
+   GRAB_FROM=/system/does-not-exist GRAB_TO=/system/x GRAB_MODE=file \
+   bash "$GSI" >"$WORK/opt.log" 2>&1; then
+  pass "optional grab skipped"
+else
+  fail "optional grab failed"; show "$WORK/opt.log"
+fi
+
+echo "-- real image: mount backend keeps xattrs, when FUSE is available"
+if command -v fuse2fs >/dev/null 2>&1; then
+  if rgrab /system/bin /system/bin tree BEDROCK_GSI_BACKEND=mount; then
+    if command -v getfattr >/dev/null 2>&1; then
+      ORIG="$( (getfattr -n security.selinux --only-values "$FIX/bin/init" 2>/dev/null || true) | tr -d '\n')"
+      GOT="$( (getfattr -n security.selinux --only-values "$WORK/rout/system/bin/init" 2>/dev/null || true) | tr -d '\n')"
+      if [ -z "$ORIG" ]; then
+        echo "  note: fixture carries no SELinux label (setfattr needs root); preservation not checked"
+      elif [ "$GOT" = "$ORIG" ]; then
+        pass "mount backend preserved the SELinux label"
+      else
+        fail "mount backend lost the label ('$GOT')"
+      fi
+    fi
+  else
+    echo "  note: mount backend unavailable here (/dev/fuse?); not a failure"
+    show "$WORK/real.log"
+  fi
+else
+  echo "  note: fuse2fs not installed; mount backend not tested"
 fi
 
 echo

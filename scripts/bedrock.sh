@@ -1735,9 +1735,15 @@ _locate_grabber(){ # NAME PKG_REPO_DIR -> path
   die "grabber '$name' not found (repo grabbers/, BEDROCK_GRABBERS_DIR, or builtin)"
 }
 
-_source_sha_check(){ # SHA KIND -> dies unless allowed
-  local sha="$1" kind="$2"
+_source_sha_check(){ # SHA KIND [USER-SUPPLIED]
+  local sha="$1" kind="$2" byuser="${3:-0}"
   [ -n "$sha" ] && return 0
+  if [ "$byuser" = 1 ]; then
+    # the user pointed at this artifact themselves (--gsi); there is no repo to
+    # pin it in, so the hash is not a gate — it is a receipt, printed below
+    warn "the source you gave is not hash-pinned; the downloaded sha256 is printed for you to pin with --gsi-sha256 next time"
+    return 0
+  fi
   if [ "$kind" = "github" ]; then
     warn "unpinned github source; pin its sha256 when you can (docs/sources.md)"
     return 0
@@ -1881,6 +1887,10 @@ _db_record_live_apps(){ # ROWS-JSON
 cmd_build(){
   local outfile="" keep_cache=0 fmt="auto" sparse=0 mode
   local -a ident_over=()
+  # --gsi: build from the GSI the user has in front of them instead of the URLs
+  # the repos pin. A URL, or a path (a zip or a bare system.img); with no
+  # --gsi-sha256 the download is accepted and its hash printed back.
+  local gsi_url="" gsi_sha="" gsi_backend=""
   while [ $# -gt 0 ]; do
     case "$1" in
       -o) outfile="${2:?}"; shift 2 ;;
@@ -1890,9 +1900,36 @@ cmd_build(){
       --allow-unpinned) _ALLOW_UNPINNED=1; shift ;;
       --no-live-apks) BEDROCK_NO_LIVE_APKS=1; shift ;;
       --identity) ident_over+=("${2:?--identity needs key=value}"); shift 2 ;;
+      --gsi) gsi_url="${2:?--gsi needs a URL or a path to a GSI zip/image}"; shift 2 ;;
+      --gsi-sha256) gsi_sha="${2:?--gsi-sha256 needs a sha256}"; shift 2 ;;
+      --gsi-backend) gsi_backend="${2:?--gsi-backend needs extract or mount}"; shift 2 ;;
       *) die "unknown build option: $1" ;;
     esac
   done
+  case "${gsi_backend:-}" in
+    "") ;;
+    extract|mount) export BEDROCK_GSI_BACKEND="$gsi_backend" ;;
+    *) die "--gsi-backend expects extract or mount (got '$gsi_backend')" ;;
+  esac
+  if [ -n "$gsi_url" ] && [ -n "$gsi_sha" ]; then
+    case "$gsi_sha" in
+      *[!0-9a-fA-F]*) die "--gsi-sha256 must be a hex sha256 (got '$gsi_sha')" ;;
+    esac
+    [ "${#gsi_sha}" = 64 ] || die "--gsi-sha256 must be 64 hex characters (got ${#gsi_sha})"
+  fi
+  if [ -n "$gsi_url" ]; then
+    case "$gsi_url" in
+      *://*) ;;
+      /*|./*|../*|~*)
+        # a path is what a local GSI looks like; keep it absolute for the grabber
+        local p; p="${gsi_url/#\~/$HOME}"
+        [ -e "$p" ] || die "--gsi: no such file: $gsi_url"
+        gsi_url="file://$(cd "$(dirname "$p")" && printf '%s/%s' "$PWD" "$(basename "$p")")"
+        ;;
+      *) die "--gsi expects a URL (https://..., file://...) or a path to a .zip/.img (got '$gsi_url')" ;;
+    esac
+  fi
+
   # resolve the plan
   local roots=() name ver
   while IFS= read -r name; do
@@ -1941,6 +1978,7 @@ cmd_build(){
   # so a second package writing the same path is visible instead of silently
   # overwriting (see _merge_pkg_tree).
   local -A PKG_OWNER=() PKG_OVERRIDES=()
+  local gsi_noted=0
   local i=0
   while [ "$i" -lt "$npkg" ]; do
     pkgname="$(jq -r ".packages[$i].name" "$BEDROCK_TMP/plan.json")"
@@ -1968,8 +2006,18 @@ cmd_build(){
       srckind="$(jq -r .kind <<< "$grabsrc")"
       srcurl="$(jq -r '.url // ""' <<< "$grabsrc")"
       srcsha="$(jq -r '.sha256 // ""' <<< "$grabsrc")"
+      local user_gsi=0
+      if [ -n "$gsi_url" ] && [ "$srckind" = "gsi" ]; then
+        srcurl="$gsi_url"; user_gsi=1
+        if [ -n "$gsi_sha" ]; then srcsha="$gsi_sha"
+        else srcsha=""; fi
+        if [ "$gsi_noted" = 0 ]; then
+          note "building from the GSI you named, not the repos': $srcurl"
+          gsi_noted=1
+        fi
+      fi
       [ -n "$srcurl" ] || die "source $(jq -r '.source' <<< "$(jq -c . "$n")") for $pkgname has no URL pinned (Google retired old GSIs; pin a mirror — docs/sources.md)"
-      _source_sha_check "$srcsha" "$srckind"
+      _source_sha_check "$srcsha" "$srckind" "$user_gsi"
 
       local gtype gmode ginstall gfrom gto ginc gexc gopt gpid
       gtype="$(jq -r '.type // "file"' "$n")"
@@ -1994,7 +2042,7 @@ cmd_build(){
 
       # ---- host-system fast path
       local host_done=0 hostsrc=""
-      if [ "$srckind" = "gsi" ] && [ -n "$HOST_ROOT" ] && [ -n "$HOST_FW" ] \
+      if [ "$srckind" = "gsi" ] && [ -z "$gsi_url" ] && [ -n "$HOST_ROOT" ] && [ -n "$HOST_FW" ] \
          && [ "$(printf '%s' "$pkgver" | cut -d. -f1)" = "$(printf '%s' "$HOST_FW" | cut -d. -f1)" ]; then
         hostsrc="$(_host_resolve "$HOST_ROOT" "$gfrom")"
         if [ -n "$hostsrc" ]; then
@@ -2035,6 +2083,7 @@ cmd_build(){
             GRAB_EXCLUDE="$gexc" \
             GRAB_ARGS="$gargs" \
             GRAB_META="$GRABMETA/$pkgname@$pkgver.g$j" \
+            BEDROCK_ALLOW_UNPINNED="$([ "${_ALLOW_UNPINNED:-0}" = 1 ] && printf 1 || printf '%s' "${BEDROCK_ALLOW_UNPINNED:-0}")" \
             ANDROID_VERSION="$pkgver" \
             OUT="$OUTDIR" \
             CACHE="$BEDROCK_CACHE" \
@@ -3586,6 +3635,14 @@ bedrock — compose Android system images from packages. See README.md.
         [--no-live-apks]   compose system.img from the plan (raw image by default);
                            /data apps are installed live when a device is reachable
                            (an app-only plan needs no image at all)
+        [--gsi URL|PATH] [--gsi-sha256 HEX]
+                           build from your own GSI instead of the URLs the repos
+                           pin: a URL, or a path to a GSI zip or a bare system.img.
+                           Without --gsi-sha256 the download is accepted and its
+                           sha256 printed so you can pin it next time
+        [--gsi-backend extract|mount]
+                           how a GSI image is read: extract (default; no root, no
+                           /dev/fuse) or mount (fuse2fs/erofsfuse; keeps xattrs)
   verify FILE             bootability checks (SELinux labels, fs_config, layout)
   diff A.img B.img        file-level image diff
   flash FILE [--dry-run] [--slot a|b|other] [--recovery] [--force]

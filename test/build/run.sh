@@ -377,18 +377,24 @@ fi
 
 echo "-- fs_config paths are image-root relative"
 FSC="$(find "$BEDROCK_HOME/staging" -name fs_config -type f | head -n1)"
+# uid/gid in fs_config are the *fixture image's* ownership, which is whoever
+# built the fixture (root in a rootful CI job, the runner otherwise) — the point
+# is that they are read out of the image rather than assumed to be 0:0.
+FIX_UID="$(stat -c %u "$FS/bin/init")"
+FIX_GID="$(stat -c %g "$FS/bin/init")"
 if [ -n "$FSC" ]; then
-  if grep -q "^bin/init 0 0 755" "$FSC"; then
-    pass "fs_config: bin/init 0 0 755"
+  # mode may be written 755 or 0755: both are the same octal to make_ext4fs
+  if grep -q "^bin/init $FIX_UID $FIX_GID 0*755" "$FSC"; then
+    pass "fs_config: bin/init $FIX_UID $FIX_GID 755 (ownership from the image)"
   else
-    fail "fs_config has no 'bin/init 0 0 755' entry: $(grep -m3 'init' "$FSC" || true)"
+    fail "fs_config has no 'bin/init $FIX_UID $FIX_GID 755' entry: $(grep -m3 'init' "$FSC" || true)"
   fi
   if grep -q "^system/bin/init" "$FSC"; then
     fail "fs_config uses a system/ prefix (inert: make_ext4fs bsearches exact paths)"
   else
     pass "fs_config has no system/ prefixed entries"
   fi
-  if grep -q "^system_ext/priv-app/SystemUI/SystemUI.apk 0 0" "$FSC"; then
+  if grep -q "^system_ext/priv-app/SystemUI/SystemUI.apk $FIX_UID $FIX_GID" "$FSC"; then
     pass "fs_config covers system_ext content"
   else
     fail "fs_config misses system_ext content"

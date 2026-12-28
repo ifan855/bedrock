@@ -1,20 +1,32 @@
 #!/usr/bin/env bash
 # bedrock grabber: gsi — reference implementation.
 #
-# Turns a GSI distribution zip into files on disk:
-#   download (cache keyed by sha256) -> verify hash -> unzip -> sparse-to-raw ->
-#   mount read-only (fuse2fs / erofsfuse, debugfs as last resort) -> extract the
-#   requested path into $OUT with SELinux labels, file capabilities and
-#   uid/gid/mode preserved.
+# Turns a GSI distribution into files on disk. Two ways to read the image, and
+# the default needs neither root nor /dev/fuse:
 #
-# Why this exists: Google distributes GSIs as a zip containing one or more
-# system images. To get files out of it you have to unzip the zip, convert the
-# sparse image(s), mount them read-only, and only then do you have files. This
-# grabber formalizes that workaround, caches every stage keyed by sha256, and
-# resolves grab paths against the "running system" view of the GSI:
+#   extract (default)  read the image with debugfs (ext4) or fsck.erofs (erofs)
+#                      and write the files out. No mount, no FUSE, no root.
+#                      Content, modes and mtimes come out of the extractor; the
+#                      image's real uid/gid are read back separately and handed
+#                      to bedrock in $GRAB_META, which is where ownership ends up
+#                      in the image (bedrock's fs_config), not the staging tree.
+#   mount              mount read-only with fuse2fs/erofsfuse and tar the files
+#                      out, which carries xattrs (SELinux labels, capabilities)
+#                      as well. Opt in with BEDROCK_GSI_BACKEND=mount or
+#                      `bedrock build --gsi-backend mount`.
+#
+# Why a grabber at all: Google distributes GSIs as a zip containing one or more
+# filesystem images, so getting files out of a GSI means unpacking the zip,
+# converting the sparse images, and reading a filesystem. This grabber
+# formalizes that, caches every stage keyed by sha256, and resolves grab paths
+# against the "running system" view of the GSI:
 #   /system/...            -> system.img root
 #   /system/system_ext/... -> system_ext content (flattened in system.img or in system_ext.img)
 #   /system/product/...    -> product content  (same idea)
+#
+# The download may be a GSI zip or a bare filesystem image (bedrock build
+# --gsi system.img), and the URL is whatever SOURCE_URL says, which is what
+# --gsi overrides.
 #
 # Contract (see README.md, Grabbers): verify hash before use, preserve
 # metadata, write only into $OUT, exit nonzero on any failure.
@@ -35,9 +47,17 @@ GRAB_ARGS="${GRAB_ARGS:-}"
 ANDROID_VERSION="${ANDROID_VERSION:-unknown}"
 OUT="${OUT:?OUT missing}"
 CACHE="${CACHE:?CACHE missing}"
+GRAB_META="${GRAB_META:-}"
+BACKEND="${BEDROCK_GSI_BACKEND:-extract}"
 
 die(){ printf 'grabber[gsi]: ERROR: %s\n' "$*" >&2; exit 1; }
 say(){ printf 'grabber[gsi]: %s\n' "$*" >&2; }
+warn(){ printf 'grabber[gsi]: WARNING: %s\n' "$*" >&2; }
+
+case "$BACKEND" in
+  extract|mount) ;;
+  *) warn "unknown BEDROCK_GSI_BACKEND '$BACKEND'; using extract"; BACKEND=extract ;;
+esac
 
 ARG_OPTIONAL="$(printf '%s' "$GRAB_ARGS" | jq -r '.optional // false' 2>/dev/null || printf false)"
 ARG_ARCH="$(printf '%s' "$GRAB_ARGS" | jq -r '.arch // ""' 2>/dev/null || printf '')"
@@ -47,7 +67,7 @@ mkdir -p "$OUT" "$CACHE/files" "$CACHE/parts" "$CACHE/work"
 # ---------------------------------------------------------------- 1. hash policy
 if [ -z "$SOURCE_SHA256" ]; then
   if [ "${BEDROCK_ALLOW_UNPINNED:-0}" != "1" ]; then
-    die "source is not hash-pinned (sha256 empty). Pin it in sources.toml (docs/sources.md) or set BEDROCK_ALLOW_UNPINNED=1."
+    die "source is not hash-pinned (sha256 empty). Pin it in sources.toml (docs/sources.md), pass --gsi-sha256, or set BEDROCK_ALLOW_UNPINNED=1."
   fi
   say "WARNING: proceeding with UNPINNED source per BEDROCK_ALLOW_UNPINNED=1"
 fi
@@ -67,24 +87,26 @@ else
   say "downloading GSI (Android $ANDROID_VERSION): $SOURCE_URL"
   curl -fL --retry 3 --retry-delay 3 -o "$TMP" "$SOURCE_URL" \
     || { rm -f "$TMP"; die "download failed: $SOURCE_URL"; }
+  GOT="$(sha256sum "$TMP" | awk '{print $1}')"
   if [ -n "$SOURCE_SHA256" ]; then
-    GOT="$(sha256sum "$TMP" | awk '{print $1}')"
     if [ "$GOT" != "$SOURCE_SHA256" ]; then
       rm -f "$TMP"
       die "sha256 mismatch: expected $SOURCE_SHA256, got $GOT"
     fi
     say "sha256 verified: $GOT"
   else
-    sha256sum "$TMP" | awk '{print $1}' > "$CACHE_DIR/download.sha256"
+    # a hash the user did not give is still worth handing back, so the next
+    # build can be pinned instead of trusted
+    printf '%s\n' "$GOT" > "$CACHE_DIR/download.sha256"
+    say "downloaded sha256: $GOT (pass --gsi-sha256 $GOT to pin it)"
   fi
   mv -f "$TMP" "$ZIP_PATH"
 fi
 
-# ------------------------------------------------- 3. unzip, sparse->raw, mount
+# ------------------------------------------- 3. unzip (or take a bare image)
 WORK="$CACHE/work/gsi-$$"
-MNT="$WORK/mnt"
 RAW="$WORK/raw"
-mkdir -p "$WORK/unzip" "$RAW" "$MNT"
+mkdir -p "$WORK/unzip" "$RAW"
 MOUNT_LIST=()
 cleanup(){
   local m
@@ -97,18 +119,26 @@ cleanup(){
 }
 trap cleanup EXIT
 
-command -v unzip >/dev/null 2>&1 || die "unzip is required"
-unzip -oq "$ZIP_PATH" -d "$WORK/unzip" || die "unzip failed on $ZIP_PATH"
+MAGIC4="$(head -c4 "$ZIP_PATH" | od -An -tx1 | tr -d ' \n')"
+if [ "$MAGIC4" = "504b0304" ]; then
+  command -v unzip >/dev/null 2>&1 || die "unzip is required (zip, unzip)"
+  unzip -oq "$ZIP_PATH" -d "$WORK/unzip" || die "unzip failed on $ZIP_PATH"
+else
+  # not a zip: the user pointed straight at a filesystem image (`bedrock build
+  # --gsi system.img`). Name it system.img so the resolutions below work.
+  say "not a zip archive; treating the download as a bare filesystem image"
+  cp -f "$ZIP_PATH" "$WORK/unzip/system.img"
+fi
 
 shopt -s nullglob
 IMGS=( "$WORK/unzip"/*.img "$WORK/unzip"/*/*.img )
 shopt -u nullglob
 [ "${#IMGS[@]}" -gt 0 ] || die "no .img files found inside the GSI zip"
 
-declare -A MOUNTED=()
+declare -A RAWFILE=() KIND=() IBACKEND=()
 for IMG in "${IMGS[@]}"; do
   BASE="$(basename "$IMG" .img)"
-  [ -n "${MOUNTED[$BASE]:-}" ] && continue
+  [ -n "${RAWFILE[$BASE]:-}" ] && continue
   RAWIMG="$RAW/$BASE.img"
   MAGIC="$(head -c4 "$IMG" | od -An -tx1 | tr -d ' \n')"
   if [ "$MAGIC" = "3aff26ed" ]; then
@@ -118,32 +148,13 @@ for IMG in "${IMGS[@]}"; do
   else
     cp -f "$IMG" "$RAWIMG"
   fi
-  MP="$MNT/$BASE"
-  mkdir -p "$MP"
   # offset 1024: erofs superblock magic (0xE0F5E1E2); offset 1080: ext4 magic (0xEF53)
   FMAGIC="$(dd if="$RAWIMG" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"
   EMAGIC="$(dd if="$RAWIMG" bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')"
   if [ "$EMAGIC" = "e2e1f5e0" ]; then
-    # erofs image
-    if command -v erofsfuse >/dev/null 2>&1; then
-      erofsfuse "$RAWIMG" "$MP" 2>/dev/null || die "erofsfuse failed on $BASE.img"
-      MOUNTED[$BASE]="$MP"; MOUNT_LIST+=("$MP")
-    else
-      die "$BASE.img is erofs; install erofs-utils (erofsfuse)"
-    fi
+    RAWFILE[$BASE]="$RAWIMG"; KIND[$BASE]="erofs"
   elif [ "$FMAGIC" = "53ef" ]; then
-    if fuse2fs -o ro "$RAWIMG" "$MP" 2>/dev/null && [ -n "$(ls -A "$MP" 2>/dev/null)" ]; then
-      MOUNTED[$BASE]="$MP"; MOUNT_LIST+=("$MP")
-    else
-      (fusermount3 -u "$MP" 2>/dev/null || fusermount -u "$MP" 2>/dev/null || umount "$MP" 2>/dev/null) || true
-      if command -v debugfs >/dev/null 2>&1; then
-        say "WARNING: fuse2fs unavailable for $BASE.img; falling back to debugfs (SELinux labels and capabilities will be LOST on this grab)"
-        debugfs -R "rdump / $MP" "$RAWIMG" >/dev/null 2>&1 || die "debugfs rdump failed on $BASE.img"
-        MOUNTED[$BASE]="$MP"; MOUNT_LIST+=("$MP")
-      else
-        die "cannot read $BASE.img: install fuse2fs (e2fsprogs-fuse) or debugfs"
-      fi
-    fi
+    RAWFILE[$BASE]="$RAWIMG"; KIND[$BASE]="ext4"
   else
     # Not a filesystem image: GSI zips sometimes ship vbmeta.img (or a boot
     # image) next to system.img. That is not an error — skip it and keep going.
@@ -151,9 +162,255 @@ for IMG in "${IMGS[@]}"; do
     rm -f "$RAWIMG"
   fi
 done
-[ "${#MOUNTED[@]}" -gt 0 ] || die "no mountable filesystem image inside the GSI zip (found: ${IMGS[*]##*/})"
+[ "${#RAWFILE[@]}" -gt 0 ] || die "no readable filesystem image inside the GSI zip (found: ${IMGS[*]##*/})"
 
-# --------------------------------------- 4. resolve GRAB_FROM against the GSI
+# ------------------------------------------------------- 4. image access layer
+# One interface, two backends. Everything below section 5 works the same either
+# way, so nothing downstream has to know whether the bytes came from a mount or
+# from an extractor.
+#
+#   fs_has   BASE PATH          is PATH present in image BASE
+#   fs_dump  BASE PATH DESTDIR  write PATH into DESTDIR, print the result path
+#   fs_meta  BASE PATH          "relpath<TAB>uid<TAB>gid<TAB>mode" for the subtree
+
+# --- pick a backend per image: extraction when the tool exists, otherwise the
+# --- mount backend if FUSE does, and a message that says how to fix it if not.
+for BASE in "${!RAWFILE[@]}"; do
+  if [ "$BACKEND" = "mount" ]; then
+    IBACKEND[$BASE]="mount"; continue
+  fi
+  case "${KIND[$BASE]}" in
+    ext4)
+      if command -v debugfs >/dev/null 2>&1; then IBACKEND[$BASE]="extract"
+      elif command -v fuse2fs >/dev/null 2>&1; then
+        IBACKEND[$BASE]="mount"; warn "debugfs not found; mounting $BASE.img with fuse2fs instead of extracting it"
+      else
+        die "cannot read $BASE.img: install e2fsprogs (debugfs, or fuse2fs for the mount backend)"
+      fi ;;
+    erofs)
+      if command -v fsck.erofs >/dev/null 2>&1; then IBACKEND[$BASE]="extract"
+      elif command -v erofsfuse >/dev/null 2>&1; then
+        IBACKEND[$BASE]="mount"; warn "fsck.erofs not found; mounting $BASE.img with erofsfuse instead of extracting it"
+      else
+        die "cannot read $BASE.img (erofs): install erofs-utils (fsck.erofs, or erofsfuse for the mount backend)"
+      fi ;;
+  esac
+done
+
+# ---------------------------------------------------------------- mount backend
+declare -A MOUNTED=()
+mount_image(){ # BASE -> sets MOUNTED[BASE]
+  local base="$1" mp raw
+  [ -n "${MOUNTED[$base]:-}" ] && return 0
+  raw="${RAWFILE[$base]}"
+  mp="$WORK/mnt/$base"; mkdir -p "$mp"
+  case "${KIND[$base]}" in
+    erofs)
+      erofsfuse "$raw" "$mp" 2>/dev/null || die "erofsfuse failed on $base.img" ;;
+    ext4)
+      fuse2fs -o ro "$raw" "$mp" 2>/dev/null && [ -n "$(ls -A "$mp" 2>/dev/null)" ] \
+        || { (fusermount3 -u "$mp" 2>/dev/null || fusermount -u "$mp" 2>/dev/null || umount "$mp" 2>/dev/null) || true
+             die "fuse2fs failed on $base.img"; } ;;
+  esac
+  MOUNTED[$base]="$mp"; MOUNT_LIST+=("$mp")
+}
+
+# -------------------------------------------------------------- extract backend
+# debugfs reading is the whole trick: no mount, no root, no /dev/fuse. Two
+# details make it usable rather than ornamental:
+#   * "rdump" walks a subtree in one process and applies modes and mtimes on the
+#     way out (its chown calls fail unprivileged, which is why ownership is read
+#     separately instead of trusted from the staging tree);
+#   * "ls -p" prints /<ino>/<mode>/<uid>/<gid>/<name>/<size-or-dir>/ per entry,
+#     which is the only cheap way to get the image's real uid/gid without root.
+_dbgfs(){ # IMG COMMAND
+  debugfs -R "$2" "$1" 2>/dev/null
+}
+_ext4_has(){ # IMG PATH
+  local out
+  out="$(_dbgfs "$1" "stat \"$2\"" 2>&1 || true)"
+  case "$out" in *"Inode:"*) return 0 ;; *) return 1 ;; esac
+}
+_ext4_dump(){ # IMG PATH DESTDIR -> prints the extracted path
+  local img="$1" p="${2#/}" dest="$3" out
+  [ -n "$p" ] || p="/"
+  # "Operation not permitted ... while changing ownership" is expected for every
+  # file when we are not root; ownership is declared through $GRAB_META instead,
+  # so that noise is filtered rather than treated as failure.
+  out="$(_dbgfs "$img" "rdump \"$p\" \"$dest\"" 2>&1 || true)"
+  printf '%s\n' "$out" \
+    | grep -v 'Operation not permitted' \
+    | grep -v 'while changing ownership' \
+    | grep -v '^$' >&2 || true
+  if [ "$p" = "/" ]; then printf '%s' "$dest"
+  else printf '%s' "$dest/$(basename "$p")"; fi
+}
+
+# debugfs "stat" prints "User: 0 Group: 0 Mode: 0755" for any inode; "ls -p"
+# prints /<ino>/<mode>/<uid>/<gid>/<name>/<size-or-empty>/ for every directory
+# entry. Together those give the image's real ownership without a mount and
+# without root — which is the whole reason the extract backend can be honest
+# about uid/gid instead of writing 0:0.
+_ext4_owner_of(){ # IMG PATH -> "uid<TAB>gid<TAB>mode"
+  local out perm rest
+  out="$(_dbgfs "$1" "stat \"$2\"" 2>&1 || true)"
+  case "$out" in *Mode:*) ;; *) return 1 ;; esac
+  # debugfs prints "Mode:  0%03o" — permission bits only, zero-padded to four
+  perm="$(printf '%s\n' "$out" | sed -n 's/.*Mode: *\([0-7][0-7]*\).*/\1/p' | head -n1)"
+  case "${perm:-}" in
+    "") perm="0755" ;;
+    ???) perm="0$perm" ;;
+    ?????*) perm="${perm: -4}" ;;
+  esac
+  rest="$(printf '%s\n' "$out" | sed -n 's/^User: *\([0-9][0-9]*\).*Group: *\([0-9][0-9]*\).*/\1\t\2/p' | head -n1)"
+  [ -n "$rest" ] || rest="0\t0"
+  printf '%s\t%s\n' "$rest" "$perm"
+}
+
+_ext4_meta(){ # IMG TOP -> "rel<TAB>uid<TAB>gid<TAB>mode"
+  local img="$1" top="${2#/}" d rel line rest mode uid gid name perm self
+  local wd; wd="$(mktemp -d "$WORK/meta.XXXXXX")"
+  local -a level=() next=()
+  local -A list=()
+  if [ -z "$top" ]; then level=("/") ; else level=("/$top") ; fi
+  # the grabbed path itself, so a directory grab can carry the directory's own
+  # ownership too (". " is the grab destination as bedrock sees it)
+  if self="$(_ext4_owner_of "$img" "${level[0]}")"; then
+    printf '.\t%s\n' "$self"
+  fi
+  local n running
+  while [ "${#level[@]}" -gt 0 ]; do
+    next=(); n=0; running=0
+    for d in "${level[@]}"; do
+      n=$((n + 1))
+      list["$d"]="$wd/$n.list"
+      _dbgfs "$img" "ls -p \"$d\"" > "${list[$d]}" &
+      running=$((running + 1))
+      if [ "$running" -ge 8 ]; then { wait -n 2>/dev/null || true; }; running=$((running - 1)); fi
+    done
+    wait 2>/dev/null || true
+    for d in "${level[@]}"; do
+      [ -s "${list[$d]}" ] || continue
+      rel="${d#/${top}}"; rel="${rel#/}"
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        rest="${line#/}"
+        rest="${rest#*/}"                      # inode
+        mode="${rest%%/*}"; rest="${rest#*/}"
+        uid="${rest%%/*}";  rest="${rest#*/}"
+        gid="${rest%%/*}";  rest="${rest#*/}"
+        name="${rest%%/*}"
+        case "$name" in ""|.|..) continue ;; esac
+        [ -n "$mode" ] || continue
+        perm="${mode: -4}"
+        printf '%s\t%s\t%s\t%s\n' "${rel:+$rel/}$name" "$uid" "$gid" "$perm"
+        [ "${mode:0:2}" = "04" ] && next+=("${d%/}/$name")
+      done < "${list[$d]}"
+    done
+    level=("${next[@]}")
+  done
+  rm -rf "$wd"
+}
+
+_erofs_has(){ # BASE PATH
+  local base="$1" p="$2" out
+  if command -v dump.erofs >/dev/null 2>&1; then
+    out="$(dump.erofs --path="$p" "${RAWFILE[$base]}" 2>&1 || true)"
+    case "$out" in *"File not found"*|"") return 1 ;; *) return 0 ;; esac
+  fi
+  # no dump.erofs: extract into a scratch dir and see what appears
+  local t; t="$(mktemp -d "$WORK/probe.XXXXXX")"
+  local ok=1
+  fsck.erofs --extract="$t" --path="$p" "${RAWFILE[$base]}" >/dev/null 2>&1 || ok=0
+  [ "$ok" = 1 ] && [ -n "$(ls -A "$t" 2>/dev/null)" ] && { rm -rf "$t"; return 0; }
+  rm -rf "$t"; return 1
+}
+_erofs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
+  local base="$1" p="$2" dest="$3" t bn
+  t="$(mktemp -d "$WORK/erofs.XXXXXX")"
+  local -a xa=()
+  # --xattrs makes the extractor try to set security.* labels; only root can, and
+  # the image labels what needs labeling anyway, so ask for it only as root.
+  [ "$(id -u)" = 0 ] && xa=( --xattrs )
+  fsck.erofs --extract="$t" --path="$p" "${xa[@]}" "${RAWFILE[$base]}" >/dev/null 2>&1 \
+    || { rm -rf "$t"; die "fsck.erofs failed to extract $p from $base.img"; }
+  bn="$(basename "$p")"
+  mkdir -p "$dest"
+  if [ "$p" = "/" ] || [ "$p" = "." ]; then
+    cp -a "$t/." "$dest/" ; rm -rf "$t"; printf '%s' "$dest"
+  elif [ -e "$t/$bn" ] || [ -L "$t/$bn" ]; then
+    rm -rf "$dest/$bn"; mv -f "$t/$bn" "$dest/"; rm -rf "$t"; printf '%s' "$dest/$bn"
+  else
+    # some versions put the extracted object directly under the target
+    rm -rf "$dest"; mkdir -p "$dest"; cp -a "$t/." "$dest/"; rm -rf "$t"; printf '%s' "$dest"
+  fi
+}
+
+# ------------------------------------------------------------- the interface
+fs_has(){ # BASE PATH
+  local base="$1" p="${2#/}"
+  case "${IBACKEND[$base]}" in
+    mount) mount_image "$base" || return 1
+           [ -e "${MOUNTED[$base]}/$p" ] || [ -L "${MOUNTED[$base]}/$p" ] ;;
+    *) case "${KIND[$base]}" in
+         ext4)  _ext4_has "${RAWFILE[$base]}" "$p" ;;
+         erofs) _erofs_has "$base" "$p" ;;
+         *) return 1 ;;
+       esac ;;
+  esac
+}
+
+fs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
+  local base="$1" p="${2#/}" dest="$3"
+  [ -n "$p" ] || p="."
+  mkdir -p "$dest"
+  case "${IBACKEND[$base]}" in
+    mount)
+      mount_image "$base" || return 1
+      ( cd "${MOUNTED[$base]}" && tar --xattrs --xattrs-include='*' -cf - -- "$p" ) \
+        | ( cd "$dest" && tar --xattrs --xattrs-include='*' -xf - ) \
+        || return 1
+      if [ "$p" = "." ]; then printf '%s' "$dest"
+      else printf '%s' "$dest/$(basename "$p")"; fi ;;
+    *)
+      case "${KIND[$base]}" in
+        ext4)  _ext4_dump "${RAWFILE[$base]}" "$p" "$dest" ;;
+        erofs) _erofs_dump "$base" "$p" "$dest" ;;
+        *) return 1 ;;
+      esac ;;
+  esac
+}
+
+fs_meta(){ # BASE PATH -> "rel<TAB>uid<TAB>gid<TAB>mode"
+  local base="$1" p="${2#/}" ck cd
+  [ -n "$p" ] || p=""
+  # the walk is cheap but not free, and several packages grab overlapping
+  # subtrees of the same image, so the listing is cached by image + path
+  ck="$(printf '%s|%s|%s' "$CACHE_KEY" "$base" "$p" | sha256sum | awk '{print $1}')"
+  cd="$CACHE/meta"
+  mkdir -p "$cd"
+  if [ -s "$cd/$ck.tsv" ]; then cat "$cd/$ck.tsv"; return 0; fi
+  _fs_meta_uncached "$base" "$p" | tee "$cd/$ck.tsv"
+  return 0
+}
+
+_fs_meta_uncached(){ # BASE PATH
+  local base="$1" p="${2#/}"
+  [ -n "$p" ] || p=""
+  case "${IBACKEND[$base]}" in
+    mount)
+      mount_image "$base" || return 0
+      ( cd "${MOUNTED[$base]}" || exit 0
+        find "${p:-.}" -mindepth 1 -printf '%P\t%U\t%G\t%m\n' 2>/dev/null || true ) ;;
+    *)
+      case "${KIND[$base]}" in
+        ext4)  _ext4_meta "${RAWFILE[$base]}" "$p" ;;
+        *)     return 0 ;;   # erofs: modes travel with the extraction, owners do not
+      esac ;;
+  esac
+}
+
+# --------------------------------------- 5. resolve GRAB_FROM against the GSI
 # Grab paths are "running system" paths. A GSI normally ships one system.img
 # with system_ext/product flattened inside (image root == /system root), but a
 # repo may also ship them as separate images; both layouts resolve here:
@@ -178,28 +435,25 @@ resolve_candidates(){
   esac
 }
 
-SRC=""
+SRC_BASE=""
 SRC_REL=""
 while IFS=$'\t' read -r MK REL; do
-  [ -n "${MOUNTED[$MK]:-}" ] || continue
-  if [ -e "${MOUNTED[$MK]}/$REL" ]; then
-    SRC="${MOUNTED[$MK]}"; SRC_REL="$REL"; break
+  [ -n "${RAWFILE[$MK]:-}" ] || continue
+  if fs_has "$MK" "$REL"; then
+    SRC_BASE="$MK"; SRC_REL="$REL"; break
   fi
 done < <(resolve_candidates "$GRAB_FROM")
 
-if [ -z "$SRC" ]; then
+if [ -z "$SRC_BASE" ]; then
   if [ "$ARG_OPTIONAL" = "true" ]; then
     say "optional grab: $GRAB_FROM not present in GSI for Android $ANDROID_VERSION; skipping"
     exit 0
   fi
   die "path not found in the GSI: $GRAB_FROM (Android $ANDROID_VERSION)"
 fi
-say "grabbing $GRAB_FROM (resolved inside: $SRC_REL)"
+say "grabbing $GRAB_FROM (from $SRC_BASE.img: ${SRC_REL:-/}, ${IBACKEND[$SRC_BASE]})"
 
-TARFLAGS=( --xattrs --xattrs-include='*' )
-OUT_PATH="$OUT$GRAB_TO"
-
-# -------------------------------------------------------- 5. glob match helpers
+# -------------------------------------------------------- 6. glob match helpers
 # Include/exclude globs match the full path relative to the grabbed tree root
 # (patterns may contain "/", so "priv-app/GmsCore*" works), and a path is kept
 # when the path itself or any ancestor matches. prune_tree() then keeps every
@@ -218,7 +472,8 @@ match_list(){ # $1 = path, $2 = newline separated patterns; returns 0 on match
   return 1
 }
 ancestor_match(){
-  local p="$1" list="$2" cur="$p"
+  local p="$1" list="$2" cur=""
+  cur="$p"
   while :; do
     match_list "$cur" "$list" && return 0
     case "$cur" in */*) cur="${cur%/*}" ;; *) return 1 ;; esac
@@ -253,52 +508,73 @@ prune_tree(){ # TREE INCLUDE EXCLUDE
   done < <( cd "$tree" && find . -mindepth 1 | sed 's|^\./||' | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2- )
 }
 
-# ------------------------------------------------------------------ 6. extract
-# A single-file grab may be asked for a different *name* than the source file
-# (bedrock's /data diversion names every payload g<N>-<basename>), so extract
-# into a scratch dir and move the file onto the requested name.
-place_single(){ # SRCFILE DEST
-  local srcf="$1" dest="$2" tmpd
-  tmpd="$(dirname "$dest")/.gsi-file.$$"
-  mkdir -p "$tmpd" "$(dirname "$dest")"
-  ( cd "$(dirname "$srcf")" && tar "${TARFLAGS[@]}" -cf - -- "$(basename "$srcf")" ) \
-    | ( cd "$tmpd" && tar "${TARFLAGS[@]}" -xf - )
-  [ -e "$tmpd/$(basename "$srcf")" ] || { rm -rf "$tmpd"; die "could not extract $srcf"; }
-  mv -f "$tmpd/$(basename "$srcf")" "$dest"
-  rm -rf "$tmpd"
-}
-
+# ------------------------------------------------------------------ 7. extract
 TMP_OUT_DIR=""
+OUT_PATH="$OUT$GRAB_TO"
+NEW=""
 case "$GRAB_MODE" in
-  file)
-    [ -f "$SRC/$SRC_REL" ] || [ -L "$SRC/$SRC_REL" ] || die "$GRAB_FROM is not a file"
-    place_single "$SRC/$SRC_REL" "$OUT_PATH"
+  file|apk)
+    # A single-file grab may be asked for a different *name* than the source file
+    # (bedrock's /data diversion names every payload g<N>-<basename>), so extract
+    # into a scratch dir and move the file onto the requested name.
+    TMP_OUT_DIR="$WORK/single.$$"
+    mkdir -p "$TMP_OUT_DIR"
+    NEW="$(fs_dump "$SRC_BASE" "$SRC_REL" "$TMP_OUT_DIR")" || die "could not extract $GRAB_FROM from $SRC_BASE.img"
+    [ -e "$NEW" ] || [ -L "$NEW" ] || die "extraction produced nothing for $GRAB_FROM"
+    mkdir -p "$(dirname "$OUT_PATH")"
+    rm -rf "$OUT_PATH"
+    mv -f "$NEW" "$OUT_PATH"
     ;;
   tree)
-    [ -d "$SRC/$SRC_REL" ] || die "$GRAB_FROM is not a directory"
-    TMP_OUT_DIR="$OUT/.gsi-tmp.$$"
+    TMP_OUT_DIR="$WORK/tree.$$"
     mkdir -p "$TMP_OUT_DIR"
-    ( cd "$SRC" && tar "${TARFLAGS[@]}" -cf - -- "$SRC_REL" ) \
-      | ( cd "$TMP_OUT_DIR" && tar "${TARFLAGS[@]}" -xf - )
-    TREE="$TMP_OUT_DIR/$SRC_REL"
-    prune_tree "$TREE" "$GRAB_INCLUDE" "$GRAB_EXCLUDE"
-    mkdir -p "$(dirname "$OUT_PATH")"
-    if [ -z "$(ls -A "$TREE" 2>/dev/null)" ]; then
+    NEW="$(fs_dump "$SRC_BASE" "$SRC_REL" "$TMP_OUT_DIR")" || die "could not extract $GRAB_FROM from $SRC_BASE.img"
+    [ -d "$NEW" ] || die "extraction of $GRAB_FROM did not produce a directory"
+    prune_tree "$NEW" "$GRAB_INCLUDE" "$GRAB_EXCLUDE"
+    mkdir -p "$OUT_PATH"
+    if [ -z "$(ls -A "$NEW" 2>/dev/null)" ]; then
       if [ "$ARG_OPTIONAL" = "true" ]; then
         say "optional grab matched nothing after include/exclude filtering; skipping"
         exit 0
       fi
       die "include/exclude filters matched nothing under $GRAB_FROM"
     fi
-    cp -a "$TREE/." "$OUT_PATH/"
-    ;;
-  apk)
-    # APKs arriving via the gsi source (rare): treated as a single file grab.
-    [ -f "$SRC/$SRC_REL" ] || [ -L "$SRC/$SRC_REL" ] || die "$GRAB_FROM is not a file"
-    place_single "$SRC/$SRC_REL" "$OUT_PATH"
+    cp -a "$NEW/." "$OUT_PATH/"
     ;;
   *) die "unknown GRAB_MODE '$GRAB_MODE' (expected file|tree|apk)" ;;
 esac
+
+# --------------------------------------------- 8. ownership, for bedrock to apply
+# The staging tree cannot carry uid/gid without root, so the numbers the image
+# needs are declared instead: bedrock writes them into fs_config, which is what
+# make_ext4fs/mkfs.erofs actually apply. Without this an unprivileged extraction
+# silently turns root:shell into the build user — or worse, into 0:0.
+if [ -n "$GRAB_META" ]; then
+  meta=""
+  if [ "$GRAB_MODE" = "tree" ]; then
+    meta="$(fs_meta "$SRC_BASE" "$SRC_REL")" || meta=""
+  elif [ "$GRAB_MODE" != "tree" ]; then
+    # one file: the parent's listing is one process; ask about the file itself
+    md="$(fs_meta "$SRC_BASE" "${SRC_REL%/*}" 2>/dev/null || true)"
+    bn="$(basename "$SRC_REL")"
+    meta="$(printf '%s\n' "$md" | awk -F'\t' -v b="$bn" '$1 == b { print "." "\t" $2 "\t" $3 "\t" $4 }')"
+  fi
+  # only paths that survived include/exclude are worth declaring
+  if [ -n "$meta" ]; then
+    kept=0
+    while IFS=$'\t' read -r mrel muid mgid mmode; do
+      [ -n "${mmode:-}" ] || continue
+      case "$mrel" in
+        .) target="$OUT_PATH" ;;
+        *) target="$OUT_PATH/$mrel" ;;
+      esac
+      [ -e "$target" ] || [ -L "$target" ] || continue
+      printf '%s %s %s %s\n' "$mrel" "$muid" "$mgid" "$mmode" >> "$GRAB_META"
+      kept=$((kept + 1))
+    done <<< "$meta"
+    [ "$kept" -gt 0 ] && say "declared ownership for $kept path(s) from the image"
+  fi
+fi
 
 rm -rf "${TMP_OUT_DIR:-}" 2>/dev/null || true
 TMP_OUT_DIR=""

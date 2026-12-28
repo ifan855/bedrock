@@ -89,6 +89,7 @@ if [ ! -e "$src" ]; then
   echo "fixture grabber: no such path $GRAB_FROM" >&2
   exit 1
 fi
+[ -n "${SEEN_LOG:-}" ] && printf '%s\t%s\t%s\n' "$GRAB_FROM" "$SOURCE_URL" "$SOURCE_SHA256" >> "$SEEN_LOG"
 case "$GRAB_MODE" in
   tree)
     mkdir -p "$OUT$GRAB_TO"; cp -a "$src/." "$OUT$GRAB_TO/"
@@ -107,6 +108,12 @@ schema = 1
 [sources.fixture]
 kind    = "file"
 url     = "https://example.invalid/fixture"
+sha256  = "$SHA_FIX"
+grabber = "fixture"
+
+[sources.upstream]
+kind    = "gsi"
+url     = "https://example.invalid/upstream-gsi.zip"
 sha256  = "$SHA_FIX"
 grabber = "fixture"
 EOF
@@ -406,6 +413,71 @@ if jq -e '.fs_config.ownership_preserved == true' "$WORK/out/system.img.bedrock-
 else
   fail "metadata does not record ownership_preserved"
 fi
+
+# ------------------------------------------------------------ 6. your own GSI
+echo "-- build from your own GSI"
+cat > "$ROM_REPO/bedrock/probe.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "probe"
+description = "content that comes from the upstream GSI source"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "18"
+depends = ["android@18"]
+
+[[version.grab]]
+source = "upstream"
+from   = "/system/framework"
+to     = "/system/probe"
+type   = "tree"
+EOF
+sync_all || fail "re-sync with the probe package"
+bash "$BEDROCK" install probe@18 >"$WORK/i3.log" 2>&1 || fail "install probe"
+: > "$WORK/mine.zip"
+MINE_SHA="$(printf 'b%.0s' $(seq 1 64))"
+if SEEN_LOG="$WORK/seen.log" bash "$BEDROCK" build --gsi "file://$WORK/mine.zip" \
+     --gsi-sha256 "$MINE_SHA" -o "$WORK/out3/system.img" >"$WORK/gsi.log" 2>&1; then
+  pass "build accepts --gsi URL"
+else
+  fail "build with --gsi failed"; show "$WORK/gsi.log"
+fi
+if grep -q "probe\.zip\|mine.zip" "$WORK/seen.log" 2>/dev/null \
+   && grep -q "$MINE_SHA" "$WORK/seen.log" 2>/dev/null; then
+  pass "the gsi source saw the URL and sha you gave"
+else
+  fail "grabber did not see the override: $(tr '\n' ' ' < "$WORK/seen.log" 2>/dev/null)"
+fi
+if grep -q "example.invalid/fixture" "$WORK/seen.log" 2>/dev/null; then
+  pass "--gsi does not touch sources that are not a GSI"
+else
+  fail "--gsi overrode a non-gsi source"
+fi
+if SEEN_LOG="$WORK/seen2.log" bash "$BEDROCK" build --gsi "$WORK/mine.zip" \
+     -o "$WORK/out4/system.img" >"$WORK/gsi2.log" 2>&1 \
+   && grep -q "file://$WORK/mine.zip" "$WORK/seen2.log" 2>/dev/null; then
+  pass "a local path becomes a file:// URL, and an unpinned one is accepted"
+else
+  fail "local --gsi path"; show "$WORK/gsi2.log"
+fi
+if bash "$BEDROCK" build --gsi "$WORK/nope.zip" -o "$WORK/out5/system.img" >"$WORK/gsi3.log" 2>&1; then
+  fail "a missing --gsi path was accepted"
+elif grep -q "no such file" "$WORK/gsi3.log"; then
+  pass "a missing --gsi path is refused"
+else
+  fail "unhelpful error for a missing --gsi path"; show "$WORK/gsi3.log"
+fi
+if bash "$BEDROCK" build --gsi "file://$WORK/mine.zip" --gsi-sha256 abc \
+     -o "$WORK/out5/system.img" >"$WORK/gsi4.log" 2>&1; then
+  fail "a short --gsi-sha256 was accepted"
+elif grep -q "64 hex" "$WORK/gsi4.log"; then
+  pass "a malformed --gsi-sha256 is refused"
+else
+  fail "unhelpful error for a bad --gsi-sha256"; show "$WORK/gsi4.log"
+fi
+bash "$BEDROCK" remove probe >/dev/null 2>&1 || true
 
 echo
 if [ "$FAIL" = 0 ]; then echo "test/compose: ALL PASS"; else echo "test/compose: FAILURES"; exit 1; fi
