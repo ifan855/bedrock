@@ -106,7 +106,10 @@ This installs bedrock into `~/.local/bin` (or `$BEDROCK_HOME/bin`) and creates `
 
 - bash ≥ 5
 - `curl`, `jq`, `tar` with xattr support (`--xattrs`)
-- `simg2img` and `fuse2fs` (or `debugfs` / `dump.erofs`) for reading GSI images
+- `simg2img` for GSIs that ship a sparse image, and one filesystem reader:
+  `debugfs` (e2fsprogs) for ext4 and `fsck.erofs` (erofs-utils) for erofs.
+  Neither needs root or `/dev/fuse`; `fuse2fs`/`erofsfuse` are only needed if
+  you opt into the mount backend
 - `mkfs.erofs` or `make_ext4fs` for writing images
 - ~4 GB free disk for the GSI cache
 
@@ -146,6 +149,18 @@ bedrock flash system.img
 ```
 
 The first build downloads the GSI referenced by `android@18` (about 1 GB) into the cache. Subsequent builds reuse it.
+
+### Build from your own GSI
+
+You do not have to accept the URL a repo pins. Point the build at your own GSI — a URL, or a path to a GSI zip or a bare `system.img` — and every `gsi` source in the plan reads from it instead:
+
+```sh
+bedrock build --gsi https://example.org/my-gsi.zip -o system.img
+bedrock build --gsi ./out/system.img -o system.img       # a local file, no URL
+bedrock build --gsi https://example.org/my-gsi.zip --gsi-sha256 <hex> -o system.img
+```
+
+Nothing else changes: the packages, the identity, the signing keys and the plan stay the repos'. `--gsi` replaces the bytes, not the recipe — which is how you build your OS on a base you made yourself. Without `--gsi-sha256` the download is accepted and the hash printed, so the next build can pin it.
 
 ### Add an app
 
@@ -504,11 +519,18 @@ A grabber must:
    <path> <uid> <gid> <mode> [capabilities=0x..]
    ```
 
-   `<path>` is relative to the grab's destination (`.` means the destination itself), so a grab of `/system/bin` that declares `init 0 2000 755` produces `bin/init 0 2000 755` in fs_config. `0x..` is the permitted capability mask, exactly as fs_config wants it (not the raw xattr). Only the package that ends up owning a path may describe it — a file another package overrode keeps the winner's metadata. Nothing else about the build changes if a grabber writes nothing.
+   `<path>` is relative to the grab's destination (`.` means the destination itself), so a grab of `/system/bin` that declares `init 0 2000 755` produces `bin/init 0 2000 755` in fs_config. The shipped `gsi` grabber does exactly this: it reads uid/gid back out of the image it just extracted, because an unprivileged extraction cannot carry them itself. `0x..` is the permitted capability mask, exactly as fs_config wants it (not the raw xattr). Only the package that ends up owning a path may describe it — a file another package overrode keeps the winner's metadata. Nothing else about the build changes if a grabber writes nothing.
 4. **Write only into `$OUT`.** Never modify `$CACHE` or anything outside `$OUT`.
 5. **Exit nonzero on any failure.** bedrock aborts the build.
 
-The `gsi` grabber is the reference implementation. It downloads the GSI zip into `$CACHE` (keyed by sha256), converts the sparse image to raw if needed, and extracts the requested path with fuse2fs/debugfs/dump.erofs, preserving xattrs and ownership. If you need a source that behaves differently, copy it and adapt.
+The `gsi` grabber is the reference implementation. It downloads the GSI into `$CACHE` (keyed by sha256), converts a sparse image to raw if needed, and reads the requested path out of it. Two backends, and the default needs neither root nor `/dev/fuse`:
+
+| Backend | How | Needs | Carries |
+| --- | --- | --- | --- |
+| `extract` (default) | `debugfs` (ext4) / `fsck.erofs` (erofs) reads the filesystem and writes the files out | e2fsprogs or erofs-utils | content, modes, mtimes, and — declared through `$GRAB_META` — the image's real uid/gid |
+| `mount` | `fuse2fs` / `erofsfuse` mount read-only, then `tar --xattrs` | FUSE | everything above plus xattrs: SELinux labels and file capabilities |
+
+Pick one with `bedrock build --gsi-backend mount` or `BEDROCK_GSI_BACKEND=mount`. Extraction is the default because it works in the environments a build actually runs in — a container, CI, a phone — where a FUSE mount is unavailable or needs privileges nobody should have to grant. What extraction cannot carry is xattrs, which matters for exactly two things: SELinux labels, which the image build assigns from the image's own `file_contexts` anyway, and file capabilities, which are rare in `/system` and are the one reason to choose `mount`.
 
 ### Custom grabbers
 
@@ -648,6 +670,8 @@ bedrock build -o system.img
 ```
 
 `build` resolves the plan, runs each package's source handling in dependency order, assembles a staging tree, and writes the image. APKs and single files from fetchable URLs are fetched natively (download, sha256-verified, cached); GSI and github sources run their grabbers. Between the staging tree and the image, in this order: the plan's [identity](#identity) is written into every `build.prop`, [priv-app whitelists](#privileged-permissions) are generated, APKs a package asked for are [re-signed](#signing), the repo's [SELinux fragments](#selinux) are appended, and every path is labeled from the image's own `file_contexts` and recorded in `fs_config` with the ownership the build could [actually establish](#ownership). Files a package adds (third-party APKs, custom files) are labeled against the file_contexts of the Android version in the plan; files that already carry a label keep it.
+
+`--gsi URL|PATH` builds from a GSI you name instead of the ones the repos pin (see [Build from your own GSI](#build-from-your-own-gsi)), and `--gsi-backend extract|mount` chooses how that image is read (see [Grabbers](#grabbers)).
 
 Before composing anything, `build` applies the live-update rule: /data apps are installed straight onto the device when one is reachable — an app-only plan or an unchanged system side means **no system.img is prepared at all**; a mixed plan live-installs first and then composes. See [Install modes](#install-modes).
 
