@@ -33,6 +33,7 @@ That produces a bootable Android 18 system image with AOSP's UI, on any Treble-c
 - [Upgrading and downgrading](#upgrading-and-downgrading)
 - [Self-update](#self-update)
 - [Building and flashing](#building-and-flashing)
+- [Making it yours](#making-it-yours)
 - [Verification](#verification)
 - [Security model](#security-model)
 - [On-device bedrock](#on-device-bedrock)
@@ -331,6 +332,9 @@ mode   = "tree"
 - `depends` — a list of `name@ver` (exact pin) or `name` (resolver picks the newest compatible version). Use exact pins for version-locked base packages.
 - `compat` — declared framework API window: `{ framework_min = 18, framework_max = 18 }`. The resolver refuses to install a package outside its window.
 - `conflicts` — packages that cannot coexist with this one.
+- `overrides` — `["other"]`: this package deliberately writes paths `other` also writes. Without it, two packages writing the same path with different content is a build error naming both (see [write collisions](#write-collisions)). The declaration is symmetric and order-independent: either side may declare it.
+- `sign` — which key in the repo's `[signing]` table replaces an APK's signature (see [Signing](#signing)). Default: leave the APK exactly as it came.
+- `privapp_package` / `privapp_permissions` — the APK's package name and the permissions it needs as a privileged app. Together they generate `privapp-permissions-<package>.xml`; they are required for a priv-app this repo adds when the image enforces privapp permissions (see [Privileged permissions](#privileged-permissions)).
 
 **`[[version.grab]]`** — one per file, directory, or APK the version contributes. A version can have any number of grab entries.
 
@@ -486,6 +490,7 @@ GRAB_EXCLUDE     # newline-separated globs
 GRAB_ARGS        # JSON object, grabber-specific
 ANDROID_VERSION  # 18
 OUT              # destination directory (staging tree)
+GRAB_META        # optional file to declare ownership/mode/caps (see below)
 CACHE            # shared cache directory, keyed by sha256
 ```
 
@@ -493,8 +498,15 @@ A grabber must:
 
 1. **Verify the source hash** against `SOURCE_SHA256` before using it. Fail loudly on mismatch. (The native path does this for apk/file sources.)
 2. **Preserve metadata.** SELinux labels (`security.selinux`) and fs_config (uid, gid, mode, capabilities) must travel with the files. Use `tar --xattrs --xattrs-include='*'` or an equivalent that does not strip them. Do not use plain `cp` — it loses labels.
-3. **Write only into `$OUT`.** Never modify `$CACHE` or anything outside `$OUT`.
-4. **Exit nonzero on any failure.** bedrock aborts the build.
+3. **Declare what only you can see.** An unprivileged extraction cannot `chown`, so a tarball's uid/gid is lost by the time bedrock looks at the staging tree, and capabilities live in xattrs that many extractors drop. The grabber saw the source: it may write `$GRAB_META` with one line per path it produced, and bedrock uses that instead of `stat`:
+
+   ```
+   <path> <uid> <gid> <mode> [capabilities=0x..]
+   ```
+
+   `<path>` is relative to the grab's destination (`.` means the destination itself), so a grab of `/system/bin` that declares `init 0 2000 755` produces `bin/init 0 2000 755` in fs_config. `0x..` is the permitted capability mask, exactly as fs_config wants it (not the raw xattr). Only the package that ends up owning a path may describe it — a file another package overrode keeps the winner's metadata. Nothing else about the build changes if a grabber writes nothing.
+4. **Write only into `$OUT`.** Never modify `$CACHE` or anything outside `$OUT`.
+5. **Exit nonzero on any failure.** bedrock aborts the build.
 
 The `gsi` grabber is the reference implementation. It downloads the GSI zip into `$CACHE` (keyed by sha256), converts the sparse image to raw if needed, and extracts the requested path with fuse2fs/debugfs/dump.erofs, preserving xattrs and ownership. If you need a source that behaves differently, copy it and adapt.
 
@@ -635,7 +647,7 @@ This is opt-in because it adds a component and a version-skew surface. If you do
 bedrock build -o system.img
 ```
 
-`build` resolves the plan, runs each package's source handling in dependency order, assembles a staging tree, and writes the image. APKs and single files from fetchable URLs are fetched natively (download, sha256-verified, cached); GSI and github sources run their grabbers. The staging tree preserves SELinux labels and fs_config from the sources; files added by packages (third-party APKs, custom files) are labeled against the file_contexts of the android version in the plan.
+`build` resolves the plan, runs each package's source handling in dependency order, assembles a staging tree, and writes the image. APKs and single files from fetchable URLs are fetched natively (download, sha256-verified, cached); GSI and github sources run their grabbers. Between the staging tree and the image, in this order: the plan's [identity](#identity) is written into every `build.prop`, [priv-app whitelists](#privileged-permissions) are generated, APKs a package asked for are [re-signed](#signing), the repo's [SELinux fragments](#selinux) are appended, and every path is labeled from the image's own `file_contexts` and recorded in `fs_config` with the ownership the build could [actually establish](#ownership). Files a package adds (third-party APKs, custom files) are labeled against the file_contexts of the Android version in the plan; files that already carry a label keep it.
 
 Before composing anything, `build` applies the live-update rule: /data apps are installed straight onto the device when one is reachable — an app-only plan or an unchanged system side means **no system.img is prepared at all**; a mixed plan live-installs first and then composes. See [Install modes](#install-modes).
 
@@ -673,22 +685,157 @@ bedrock flash --recovery system.img     # force recovery flashing (A-only)
 bedrock flash --dry-run system.img      # show what would be written, write nothing
 ```
 
+## Making it yours
+
+Assembling someone else's GSI is not the goal — a ROM is a thing with its own name, its own identity, its own set of privileged apps. These are the parts of the image bedrock takes control of, and the parts it deliberately does not.
+
+### Identity
+
+A repo declares the identity its builds carry, in `repo.toml`:
+
+```toml
+[identity]
+brand       = "Acme"
+product     = "acme_os"
+device      = "acme_one"
+model       = "Acme One"
+build_id    = "ACME.20261228"
+incremental = "2026122801"
+type        = "user"
+tags        = "release-keys"
+```
+
+`build` writes these into every `build.prop` in the image and derives the rest — `ro.product.<part>.*`, `ro.<part>.build.fingerprint`, `ro.build.fingerprint` as `brand/product/device:release/id/incremental:type/tags`, `ro.debuggable` from `type`, `ro.control_privapp_permissions` from `type`. The Android version, SDK level, security patch, zygote ABI and build flavour are **not** settable: they describe the code in the image, and claiming otherwise is a lie the framework acts on. Declaring one is an error, not a warning.
+
+Every repo in the plan may declare `[identity]` — a ROM is often one base repo plus an app repo — and two repos declaring the same key differently is a conflict, not a silent last-wins. `bedrock build --identity model="Something Else"` overrides a single key for one build without editing anyone's repo.
+
+The fingerprint is what packages key off, so changing `build_id` changes what Android thinks of itself. That is the point: two images with the same fingerprint are the same OS, and an app that pins it will notice when they are not.
+
+### Signing
+
+A system image needs its APKs signed, because Android checks signatures at runtime: an app may only be replaced in place by one signed with the same certificate, and `signature`-level permissions are granted by certificate equality alone.
+
+bedrock signs with keys the **repo** declares, or not at all:
+
+```toml
+# repo.toml
+[signing]
+platform = "keys/platform"     # relative to the repo root: keys/platform.pk8 + keys/platform.x509.pem
+release  = "keys/release"
+```
+
+```toml
+# a package that needs re-signing
+[[version]]
+id   = "18"
+sign = "platform"
+```
+
+That is the whole mechanism. Nothing is signed by default — an APK is copied byte-for-byte unless a package says otherwise — and bedrock never generates a key, never stores one, and never asks for one. Reproducing a build needs the repo, and if the repo publishes its keys (the AOSP test keys are public, so most repos can), anyone can reproduce it, byte for byte. If a repo keeps its keys private, its users get the same thing they get from every Android OEM: builds nobody else can make.
+
+The AOSP platform test key is published in **this** repository, in `keys/` (`platform.pk8` + `platform.x509.pem`, taken verbatim from AOSP `build/target/product/security/`, certificate SHA-256 `C8:A2:E9:BC:…:19:2A:B8`), and `repo.toml` maps it to the name `platform`:
+
+```toml
+[signing]
+platform = "keys/platform"
+```
+
+Copy both files into your own repo (they are public — that is the point) or point `[signing].platform` at an absolute path, and a modified SystemUI or Settings needs no secret at all: sign it with the same key AOSP signed the base's apps with and the replacement is accepted in place. `build` checks the `platform` certificate against the base image's own platform certificate and refuses to sign with a different one, because a SystemUI signed with anything else gets no `signature`-level permissions and fails at boot. Keep the package name and the install path too — the path is what decides the app's SELinux domain.
+
+What this means, stated plainly:
+
+- **bedrock gates no privilege on a secret.** Nothing in `bedrock` refuses an app, permission, or capability because a key is unknown. Privilege is decided by owner, mode, setuid, capabilities and SELinux, all applied by root at install time — the same way it works on Linux.
+- **A signature is an identity, not a permission slip.** It says "this replaces that", which the framework already enforced. It does not grant root, does not bypass SELinux, and does not stop the person flashing the image from doing anything.
+- **`signature|privileged` permissions need no key at all.** A privileged app gets them from a `privapp-permissions` whitelist (below). Only pure `signature` permissions compare certificates.
+
+### Privileged permissions
+
+A privileged app (anything in `/system/priv-app`) that declares `signature|privileged` permissions needs a `privapp-permissions-*.xml` whitelist entry, or the permission is denied — and under `ro.control_privapp_permissions=enforce` (which `type = "user"` implies) a denial can take the boot with it. So a package that adds a priv-app declares both:
+
+```toml
+[[version]]
+id                  = "18"
+privapp_package     = "com.acme.installer"
+privapp_permissions = ["android.permission.INSTALL_PACKAGES", "android.permission.DELETE_PACKAGES"]
+```
+
+`build` writes `/system/etc/permissions/privapp-permissions-com.acme.installer.xml` and records it in the image metadata. A priv-app from another repo that declares nothing is a build error when enforcement is on (it would boot-loop) and a warning when it is not. Content that comes with the base is exempt: the base ships its own whitelists.
+
+### Write collisions
+
+Two packages writing the same path is how an image silently loses a file. bedrock refuses it: if the content differs, the build stops and names both packages and the path. When the overlap is intended, say so once, on either side:
+
+```toml
+[[version]]
+id        = "18"
+overrides = ["aosp-ui"]
+```
+
+The note `'acme-systemui' overrides 'aosp-ui': /system/priv-app/SystemUI/SystemUI.apk` is then part of the build log, so the winner is never an accident of dependency order. Identical content from two packages is not a collision — that is just two packages shipping the same bytes.
+
+### SELinux
+
+The image's policy is compiled into the base; a prebuilt GSI cannot compile new policy. What it *can* do is carry extra rules, and bedrock accepts them in the repo:
+
+```
+sepolicy/file_contexts
+sepolicy/property_contexts
+sepolicy/seapp_contexts
+sepolicy/*.cil
+```
+
+`build` appends the context files to the image's own `plat_*_contexts` and drops the `.cil` fragments in for the platform to compile at boot. Every SELinux type a fragment names must already exist in the image's compiled policy — a new type needs a policy compile, so a fragment that invents one is a build error, not a device that fails to boot.
+
+### Ownership
+
+`/system/bin/*` is root:shell, `/system/priv-app` APKs are root:root, and an unprivileged extraction loses both, because `chown` fails and every file ends up owned by the build user. bedrock does not paper over this with a hardcoded `0:0`:
+
+- run as root (or in a container, or on a rooted device) and the source's real ownership is preserved;
+- have the grabber declare it in `$GRAB_META` (see [Writing a grabber](#writing-a-grabber)) and it is used even unprivileged;
+- otherwise `build` says so: `ownership not preserved: ... N path(s) came from grabber metadata; the other M are written as 0:0`, and the image metadata records `ownership_preserved: false`.
+
+`BEDROCK_TRUST_STAGING_OWNERSHIP=1` forces the staging tree's ownership to be believed (useful when you extracted it yourself as root).
+
+### Reproducibility
+
+Two builds of the same plan from the same sources should produce the same content; the image file itself is not yet bit-identical, for reasons that are all filesystem bookkeeping rather than content:
+
+- **staging mtimes** come from the extraction, not from a fixed timestamp;
+- **the ext4 UUID, features and inode order** are chosen by `make_ext4fs`/`mke2fs` per invocation;
+- **`created` in the build metadata** is the wall clock;
+- **downloads are not normalised** (`unzip` keeps the archive's own mtimes where the grabber keeps them).
+
+`fs_config` and the metadata's `plan`/`identity` describe exactly what went in, so content differences are visible even when the files are not comparable byte for byte.
+
+### Overlays are Magisk's job
+
+bedrock does not write to `/data`. A privileged app that lives on `/data`, a systemless module, a `mount --bind` over a `/system` file — that is an overlay, and overlays are [Magisk](https://github.com/topjohnwu/Magisk)'s territory, with a different model (a running system, a mounted overlay, a device you control) than an image being composed. bedrock makes images. Use both if you want both; they do not conflict, because they never touch the same thing.
+
 ## Verification
 
-bedrock verify checks an image for the things that determine whether it boots. It is not optional — a missing SELinux label is invisible until the device fails to boot under enforcing.
+bedrock verify compares a finished image against the intent the build recorded next to it. It is a consistency check, not a proof:
 
 ```sh
 bedrock verify system.img
 ```
 
-Checks:
+What it checks, and against what:
 
-- **SELinux labels.** Every file in /system has a `security.selinux` xattr, and the label is one that the image's own compiled policy (from `android-framework`) knows how to handle. Files labeled against a different version's file_contexts fail.
-- **fs_config.** uid, gid, mode, and capabilities match what the platform's fs_config expects for each path. `/system/bin/init` must be root:root 0755, and so on.
-- **Layout.** The image is well-formed: no missing directories that the framework expects, no symlinks pointing outside the image, `/system/bin` and the root symlinks (`/bin -> /system/bin`, `/etc -> /system/etc`) present.
-- **system_ext and product.** Whether they are present (flattened into system, or separate) matches the device profile the image targets.
+- **SELinux labels.** Every file has a `security.selinux` xattr, and where the image ships its own `file_contexts` (plat, system_ext, product), a label that disagrees with them is reported. A label it cannot resolve is not a failure of the image alone — with no `matchpathcon` on the host, resolution is skipped and said to be skipped.
+- **fs_config.** The modes in the image match `<img>.bedrock-fs_config`; uid/gid are compared too when verify runs as root (a fuse mount shows every file as the mounting user, so ownership is unverifiable otherwise, and that is reported as `skipped`, not `ok`).
+- **Identity.** One `ro.build.fingerprint` across every `build.prop` in the image, in the `brand/product/device:release/id/inc:type/tags` shape, and not contradicting the build metadata's Android version.
+- **Layout.** `/bin`, `/etc`, `/framework` exist, `/bin/init` exists, `build.prop` and `init.rc` are present, and no `/apex` is a warning (expected on Android 10+ only).
 
-`verify` runs automatically inside `apply` and before `flash`. If you build with `bedrock build` and flash manually with fastboot, run `verify` yourself.
+What it does **not** check, and cannot:
+
+- **Whether the device boots.** No static check knows that. A missing vendor blob, an ABI the kernel rejects, a policy denial at the first `exec`, a partition table the bootloader distrusts — all of those look fine on disk.
+- **Whether the image is what a GSI contained byte for byte.** `verify` reads the metadata `build` wrote, so a build that was wrong about ownership is verified as consistently wrong. `diff` against a source GSI is the check for provenance, not `verify`.
+- **That repositories, downloads, or grabbers were honest.** That is the security model's problem, below.
+- **Anything about the boot, vendor or vbmeta images.** They are not bedrock's output.
+
+The summary line says what actually ran: `ran: labels(…) fs_config(…) identity; skipped: fs_config-ownership(needs root …)`. A skipped check is never counted as a pass.
+
+`verify` runs automatically inside `apply` and before `flash`. If you build with `bedrock build` and flash manually with fastboot, run `verify` yourself. Exit code 2 means the image failed a check it could perform.
 
 ## Security model
 
@@ -700,6 +847,7 @@ Given that, the security work is about integrity and blast radius, not distrust:
 - **Repo signing (optional).** `repo.toml` can declare an ed25519 signing key. bedrock verifies package files against it on repo sync. This protects against a compromised repo host or a MITM, not against a malicious repo author — the repo author has the key.
 - **Grabbers from URLs are trusted.** A repo that ships a grabber can ship code that runs on your machine as you, with your network access and your filesystem. That is the point — a custom ROM author who needs a new source should be able to ship the grabber. Do not add repos you would not run `curl | sh` from.
 - **Self-update is signed if the repo is signed.** bedrock checks the hash and signature of the new bedrock script before replacing it, and keeps the previous version for rollback. The self-update path is the one place bedrock is both the updater and the updated; treat it accordingly.
+- **Signing is identity, not a gate.** A signature says which app replaces which; it is not a capability. **bedrock gates no privilege on a secret**: privilege comes from owner, mode, setuid, capabilities and SELinux, applied when the image is written. A key is never required to install a privileged app, and a build that needs a private key to reproduce is a build its users cannot check. See [Signing](#signing).
 - **Downgrade protection is a bootloader property.** bedrock cannot stop a downgrade attack against a device that has verified boot disabled. The rollback index in vbmeta is the defense; bedrock honors it and refuses to flash a lower index on a locked bootloader.
 
 There is no second trusted source. Base packages (`android*`) come from the trusted bedrock repo or from a repo the user has chosen to trust instead. If a third-party repo overrides `android`, the user has chosen to trust that override; bedrock's job is to make that choice visible in `plan`, not to prevent it.
@@ -780,7 +928,10 @@ bedrock/
 │   ├── bedrock.pkg
 │   └── bedrock-flasher.pkg
 ├── sources.toml                    # GSI URLs and hashes, arm64, 8–18
-├── repo.toml                       # repo metadata and signing key
+├── repo.toml                       # repo metadata, [identity], [signing] keys
+├── keys/
+│   ├── platform.pk8                # AOSP public test key (published on purpose)
+│   └── platform.x509.pem
 ├── grabbers/
 │   ├── gsi.sh
 │   └── github.sh

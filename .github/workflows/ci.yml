@@ -23,7 +23,10 @@ jobs:
           for f in grabbers/*.sh; do bash -n "$f"; done
 
       - name: Package schema + resolver smoke test (offline)
-        run: bash test/schema/run.sh
+        run: bash test/repo/run.sh
+
+      - name: Composition test (offline) — collisions, identity, privapp, ownership
+        run: bash test/compose/run.sh
 
       - name: Grabber fixture test (fixture ext4 GSI)
         run: bash test/grabbers/run.sh

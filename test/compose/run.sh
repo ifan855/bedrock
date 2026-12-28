@@ -1,0 +1,411 @@
+#!/usr/bin/env bash
+# Compose tests: the parts of `bedrock build` that decide *what* the image
+# contains, without needing an ext4/erofs filesystem at all.
+#
+#   * write collisions      two packages claiming one path, and `overrides`
+#   * identity              repo [identity] -> build.prop, derived properties
+#   * privapp               generated whitelist, enforcement under type=user
+#   * ownership             fs_config uid/gid when the staging tree can be trusted
+#
+# A fixture "GSI" is a plain directory and a repo-shipped grabber copies out of
+# it, so nothing here downloads, mounts or forks mkfs. The image builder is
+# stubbed: these tests assert on the staging tree the build prepares, which is
+# exactly what the real builder consumes.
+set -Eeuo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+BEDROCK="$ROOT/scripts/bedrock.sh"
+FAIL=0
+pass(){ printf '  PASS: %s\n' "$*"; }
+fail(){ printf '  FAIL: %s\n' "$*"; FAIL=1; }
+show(){ sed 's/^/    /' "$1" 2>/dev/null | tail -n 12; }
+
+for t in jq sha256sum cp tar find sed; do
+  command -v "$t" >/dev/null 2>&1 || { echo "SKIP: $t not available"; exit 0; }
+done
+
+WORK="$(mktemp -d)"
+cleanup(){
+  [ "${BEDROCK_TEST_KEEP:-0}" = 1 ] && { echo "kept: $WORK"; return 0; }
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# ---------------------------------------------------------------- fixture GSI
+export FIXTURE_ROOT="$WORK/fixture"
+FX="$FIXTURE_ROOT"
+mkdir -p "$FX/system/bin" "$FX/system/etc/permissions" "$FX/system/framework"
+printf 'not really an apk\n' > "$FX/system/framework/framework-res.apk"
+printf '#!/system/bin/init\n' > "$FX/system/bin/init"
+chmod 0755 "$FX/system/bin/init"
+printf '#!/system/bin/sh\n' > "$FX/system/bin/sh"
+chmod 0700 "$FX/system/bin/sh"
+cat > "$FX/system/build.prop" <<'EOF'
+ro.build.version.release=18
+ro.build.version.sdk=38
+ro.build.id=BASE.1
+ro.build.version.incremental=1
+ro.build.type=userdebug
+ro.build.tags=test-keys
+ro.product.brand=google
+ro.product.name=aosp_arm64
+ro.product.device=generic
+ro.product.model=AOSP on ARM64
+ro.build.fingerprint=google/aosp_arm64/generic:18/BASE.1/1:userdebug/test-keys
+ro.debuggable=1
+ro.control_privapp_permissions=log
+EOF
+printf 'acme installer apk\n' > "$FX/acme.apk"
+printf 'aosp installer apk\n' > "$FX/aosp.apk"
+
+# stub image builder: the real one needs e2fsprogs, this test does not
+mkdir -p "$WORK/stub"
+cat > "$WORK/stub/make_ext4fs" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+args=("$@"); out="${args[-2]}"; src="${args[-1]}"
+printf 'stub-image\n' > "$out"
+[ -d "$src" ]
+EOF
+chmod 0755 "$WORK/stub/make_ext4fs"
+
+# ------------------------------------------------------- two repos, one ROM
+# "fixture" provides the base (the package named `android`); "rom" is the ROM
+# author's own repo. Identity lives in the base repo, applications in the ROM
+# repo, which is how a real setup is split.
+SHA_FIX="$(printf 'a%.0s' $(seq 1 64))"
+
+mk_fixture_repo(){
+  local R="$1"
+  mkdir -p "$R/bedrock" "$R/grabbers"
+  cat > "$R/grabbers/fixture.sh" <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+[ -n "${FIXTURE_ROOT:-}" ] || { echo "FIXTURE_ROOT missing" >&2; exit 1; }
+src="$FIXTURE_ROOT/${GRAB_FROM#/}"
+if [ ! -e "$src" ]; then
+  case "${GRAB_ARGS:-}" in *'"optional": true'*) exit 0 ;; esac
+  echo "fixture grabber: no such path $GRAB_FROM" >&2
+  exit 1
+fi
+case "$GRAB_MODE" in
+  tree)
+    mkdir -p "$OUT$GRAB_TO"; cp -a "$src/." "$OUT$GRAB_TO/"
+    # the source's own metadata: /system/bin/init is root:shell in a real image
+    # and no unprivileged extraction can preserve that, so declare it here
+    [ -n "${GRAB_META:-}" ] && printf 'init 0 2000 755\n' > "$GRAB_META"
+    ;;
+
+  *)    mkdir -p "$(dirname "$OUT$GRAB_TO")"; cp -a "$src" "$OUT$GRAB_TO" ;;
+esac
+EOF
+  chmod 0755 "$R/grabbers/fixture.sh"
+  cat > "$R/sources.toml" <<EOF
+schema = 1
+
+[sources.fixture]
+kind    = "file"
+url     = "https://example.invalid/fixture"
+sha256  = "$SHA_FIX"
+grabber = "fixture"
+EOF
+}
+
+BASE_REPO="$WORK/fixture-repo"
+mk_fixture_repo "$BASE_REPO"
+cat > "$BASE_REPO/repo.toml" <<'EOF'
+schema = 1
+
+[repo]
+name        = "fixture"
+description = "compose fixture base"
+priority    = 100
+
+[identity]
+brand       = "Acme"
+product     = "acme_os"
+device      = "acme_one"
+model       = "Acme One"
+build_id    = "ACME.20261228"
+incremental = "2026122801"
+type        = "userdebug"
+EOF
+cat > "$BASE_REPO/bedrock/android.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "android"
+description = "fixture base system"
+license     = "Apache-2.0"
+
+[[version]]
+id = "18"
+
+[[version.grab]]
+source = "fixture"
+from   = "/system/build.prop"
+to     = "/system/build.prop"
+type   = "file"
+
+[[version.grab]]
+source = "fixture"
+from   = "/system/bin"
+to     = "/system/bin"
+type   = "tree"
+EOF
+
+ROM_REPO="$WORK/rom-repo"
+mk_fixture_repo "$ROM_REPO"
+cat > "$ROM_REPO/repo.toml" <<'EOF'
+schema = 1
+
+[repo]
+name        = "rom"
+description = "the ROM author's own packages"
+priority    = 100
+EOF
+cat > "$ROM_REPO/bedrock/acme.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "acme"
+description = "our own package installer"
+license     = "proprietary"
+
+[[version]]
+id      = "18"
+depends = ["android@18"]
+
+[[version.grab]]
+source = "fixture"
+from   = "/acme.apk"
+to     = "/system/priv-app/PackageInstaller/PackageInstaller.apk"
+type   = "apk"
+EOF
+cat > "$ROM_REPO/bedrock/aosp.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "aosp"
+description = "the base's own package installer"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "18"
+depends = ["android@18"]
+
+[[version.grab]]
+source = "fixture"
+from   = "/aosp.apk"
+to     = "/system/priv-app/PackageInstaller/PackageInstaller.apk"
+type   = "apk"
+EOF
+
+export BEDROCK_HOME="$WORK/home"
+export PATH="$WORK/stub:$PATH"
+export BEDROCK_ALLOW_UNPINNED=0
+
+sync_all(){
+  bash "$BEDROCK" repo sync fixture >"$WORK/sync.log" 2>&1 || return 1
+  bash "$BEDROCK" repo sync rom >>"$WORK/sync.log" 2>&1 || return 1
+}
+last_tree(){ ls -1d "$BEDROCK_HOME"/staging/build-* 2>/dev/null | LC_ALL=C sort | tail -n1; }
+build(){ sleep 1; bash "$BEDROCK" build -o "$WORK/out/system.img" >"$WORK/build.log" 2>&1; }
+prop(){ sed -n "s/^$1=//p" "$BP" 2>/dev/null | tail -n1; }
+
+echo "== compose tests =="
+if bash "$BEDROCK" repo add fixture "file://$BASE_REPO" >"$WORK/add.log" 2>&1 \
+   && bash "$BEDROCK" repo add rom "file://$ROM_REPO" >>"$WORK/add.log" 2>&1 \
+   && sync_all; then
+  pass "two repos registered and synced"
+else
+  fail "repo add/sync"; show "$WORK/add.log"; show "$WORK/sync.log"
+fi
+
+# --------------------------------------------------- 1. collision is refused
+echo "-- write collisions"
+bash "$BEDROCK" install android@18 acme@18 aosp@18 >"$WORK/install.log" 2>&1 || fail "install (collision case)"
+if bash "$BEDROCK" plan --json 2>/dev/null | jq -e '.notes[] | select(test("both provide"))' >/dev/null 2>&1; then
+  pass "plan warns that two packages provide the same path"
+else
+  fail "plan did not report the write overlap"
+fi
+if build; then
+  fail "build accepted two packages writing the same path"
+elif grep -q "both write /system/priv-app/PackageInstaller/PackageInstaller.apk with different content" "$WORK/build.log"; then
+  pass "build refuses the collision and names both packages"
+else
+  fail "build failed for the wrong reason"; show "$WORK/build.log"
+fi
+
+# ------------------------------------------------- 2. overrides resolves it
+echo "-- overrides"
+sed -i 's/^depends = \["android@18"\]$/depends = ["android@18"]\noverrides = ["aosp"]/' "$ROM_REPO/bedrock/acme.pkg"
+sync_all || fail "re-sync after adding overrides"
+if build; then
+  pass "overrides lets a package replace another's file"
+else
+  fail "overrides did not resolve the collision"; show "$WORK/build.log"
+fi
+TREE="$(last_tree)/tree"
+if [ "$(cat "$TREE/system/priv-app/PackageInstaller/PackageInstaller.apk" 2>/dev/null)" = "acme installer apk" ]; then
+  pass "the overriding package's content is what lands in the image"
+else
+  fail "wrong file won the override"
+fi
+if grep -q "overrides .aosp" "$WORK/build.log"; then
+  pass "build reports the override instead of hiding it"
+else
+  fail "override not reported"
+fi
+
+# --------------------------------------------------------------- 3. identity
+echo "-- identity"
+BP="$TREE/system/build.prop"
+if [ "$(prop ro.build.fingerprint)" = "acme/acme_os/acme_one:18/ACME.20261228/2026122801:userdebug/test-keys" ]; then
+  pass "fingerprint derived from [identity]"
+else
+  fail "fingerprint is '$(prop ro.build.fingerprint)'"
+fi
+if [ "$(prop ro.build.id)" = "ACME.20261228" ] && [ "$(prop ro.build.version.incremental)" = "2026122801" ]; then
+  pass "build.id and incremental from [identity]"
+else
+  fail "build.id/incremental not applied"
+fi
+if [ "$(prop ro.product.brand)" = "Acme" ] && [ "$(prop ro.product.device)" = "acme_one" ]; then
+  pass "product brand/device from [identity]"
+else
+  fail "product identity not applied"
+fi
+if [ "$(prop ro.build.version.release)" = 18 ] && [ "$(prop ro.build.version.sdk)" = 38 ] \
+   && [ "$(prop ro.build.version.security_patch)" = "" ]; then
+  pass "code-describing properties left alone"
+else
+  fail "release/sdk were modified"
+fi
+if [ "$(prop ro.debuggable)" = 1 ] && [ "$(prop ro.control_privapp_permissions)" = log ]; then
+  pass "userdebug derives ro.debuggable=1 and privapp=log"
+else
+  fail "userdebug derivation wrong"
+fi
+if bash "$BEDROCK" build -o "$WORK/out2/system.img" --identity version_release=19 >"$WORK/bad.log" 2>&1; then
+  fail "an immutable identity key was accepted"
+elif grep -q "not settable" "$WORK/bad.log"; then
+  pass "--identity refuses code-describing keys"
+else
+  fail "immutable key refused for the wrong reason"; show "$WORK/bad.log"
+fi
+if sleep 1 && bash "$BEDROCK" build -o "$WORK/out2/system.img" --identity model="Two Words OK" >"$WORK/b3.log" 2>&1; then
+  pass "--identity accepts a per-build override"
+else
+  fail "--identity override failed"; show "$WORK/b3.log"
+fi
+
+# ---------------------------------------------------------------- 4. privapp
+echo "-- privapp permissions"
+WL="$TREE/system/etc/permissions/privapp-permissions-acme.xml"
+if [ ! -f "$WL" ]; then pass "no whitelist written when nothing is declared"; else fail "unexpected whitelist"; fi
+if grep -q "adds a priv-app" "$WORK/build.log"; then
+  pass "a priv-app without a declaration is warned about"
+else
+  fail "missing priv-app warning"
+fi
+
+bash "$BEDROCK" remove aosp >"$WORK/rm.log" 2>&1 || fail "remove aosp"
+sed -i 's/^overrides = \["aosp"\]$/overrides = ["aosp"]\nprivapp_package = "com.acme.installer"\nprivapp_permissions = ["android.permission.INSTALL_PACKAGES"]/' "$ROM_REPO/bedrock/acme.pkg"
+sed -i 's/^type        = "userdebug"$/type        = "user"/' "$BASE_REPO/repo.toml"
+sync_all || fail "re-sync after declaring privapp permissions"
+if build; then
+  pass "type=user with a declared priv-app builds"
+else
+  fail "declared priv-app refused"; show "$WORK/build.log"
+fi
+TREE="$(last_tree)/tree"; BP="$TREE/system/build.prop"
+WL="$TREE/system/etc/permissions/privapp-permissions-acme.xml"
+if [ -f "$WL" ] && grep -q 'package="com.acme.installer"' "$WL" && grep -q 'INSTALL_PACKAGES' "$WL"; then
+  pass "whitelist generated for the declared package"
+else
+  fail "whitelist not generated: $(tr '\n' ' ' < "$WL" 2>/dev/null)"
+fi
+if [ "$(prop ro.control_privapp_permissions)" = enforce ] && [ "$(prop ro.debuggable)" = 0 ]; then
+  pass "type=user derives ro.debuggable=0 and privapp enforcement"
+else
+  fail "type=user derivation wrong (debuggable=$(prop ro.debuggable) privapp=$(prop ro.control_privapp_permissions))"
+fi
+
+cat > "$ROM_REPO/bedrock/sneaky.pkg" <<'EOF'
+schema = 1
+
+[package]
+name        = "sneaky"
+description = "priv-app with no declaration"
+license     = "Apache-2.0"
+
+[[version]]
+id      = "18"
+depends = ["android@18"]
+
+[[version.grab]]
+source = "fixture"
+from   = "/aosp.apk"
+to     = "/system/priv-app/Sneaky/Sneaky.apk"
+type   = "apk"
+EOF
+sync_all || fail "re-sync with sneaky"
+bash "$BEDROCK" install sneaky@18 >"$WORK/i2.log" 2>&1 || fail "install sneaky"
+if build; then
+  fail "undeclared priv-app accepted while privapp enforcement is on"
+elif grep -q "without declaring privapp_package" "$WORK/build.log"; then
+  pass "undeclared priv-app refused under enforcement"
+else
+  fail "refused for the wrong reason"; show "$WORK/build.log"
+fi
+bash "$BEDROCK" remove sneaky >/dev/null 2>&1 || true
+
+# --------------------------------------------------------------- 5. ownership
+echo "-- fs_config ownership"
+if build; then
+  pass "build after cleanup"
+else
+  fail "build after cleanup failed"; show "$WORK/build.log"
+fi
+FSC="$(last_tree)/fs_config"
+if [ -f "$FSC" ] && grep -q "^bin/init 0 2000 755" "$FSC"; then
+  pass "grabber-declared ownership survives an unprivileged build"
+else
+  fail "expected bin/init at 0:2000: $(grep -m1 '^bin/init' "$FSC" 2>/dev/null)"
+fi
+if [ -f "$FSC" ] && grep -q "^bin/sh 0 0 700" "$FSC"; then
+  pass "undeclared paths still fall back to 0:0"
+else
+  fail "expected bin/sh at 0:0: $(grep -m1 '^bin/sh' "$FSC" 2>/dev/null)"
+fi
+if jq -e '.fs_config.declared_by_grabber == 1' "$WORK/out/system.img.bedrock-meta.json" >/dev/null 2>&1; then
+  pass "metadata records how much ownership came from the grabber"
+else
+  fail "metadata does not count grabber-declared paths"
+fi
+if grep -q "ownership not preserved" "$WORK/build.log"; then
+  pass "unprivileged ownership loss is reported, not silent"
+else
+  fail "no ownership warning"
+fi
+if BEDROCK_TRUST_STAGING_OWNERSHIP=1 bash -c "sleep 1; bash '$BEDROCK' build -o '$WORK/out/system.img'" >"$WORK/b4.log" 2>&1; then
+  FSC="$(last_tree)/fs_config"
+  if grep -q "^bin/sh $(id -u) $(id -g) 700" "$FSC"; then
+    pass "trusted build reads ownership from the staging tree"
+  else
+    fail "trusted build did not use real ownership: $(grep -m1 '^bin/sh' "$FSC")"
+  fi
+else
+  fail "trusted-ownership build failed"; show "$WORK/b4.log"
+fi
+if jq -e '.fs_config.ownership_preserved == true' "$WORK/out/system.img.bedrock-meta.json" >/dev/null 2>&1; then
+  pass "metadata records that ownership was preserved"
+else
+  fail "metadata does not record ownership_preserved"
+fi
+
+echo
+if [ "$FAIL" = 0 ]; then echo "test/compose: ALL PASS"; else echo "test/compose: FAILURES"; exit 1; fi
