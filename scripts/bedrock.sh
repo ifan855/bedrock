@@ -2209,6 +2209,11 @@ cmd_build(){
   _apply_signing "$TREE"
   _apply_sepolicy "$TREE" "$base_repo"
 
+  # ---- bundle /data APKs + first-boot init script into /system
+  # So a standalone system.img build (and any factory reset) carries the apps
+  # and seeds them into /data once on boot without overwriting later updates.
+  _seed_data_apps "$TREE" "$DATAAPPS"
+
   # ---- labeling + fs_config
   local fsconfig="$S/fs_config"
   _label_and_fsconfig "$TREE" "$fsconfig"
@@ -2518,6 +2523,74 @@ _seed_image_state(){ # TREE SYS_SIGNATURE — writes /system/etc/bedrock/{world,
   } > "$d/repos.toml"
   local gdir; gdir="$(_builtin_grabbers_dir)"
   if [ -n "$gdir" ]; then cp -f "$gdir"/*.sh "$d/grabbers/" 2>/dev/null || true; fi
+}
+
+_seed_data_apps(){ # TREE DATAAPPS — bundle /data APKs + first-boot init script into /system
+  local tree="$1" dataapps="$2"
+  local manifest="$dataapps/manifest.jsonl"
+  [ -s "$manifest" ] || return 0
+
+  local appdir="$tree/system/etc/bedrock/data-apps"
+  local initdir="$tree/system/etc/init"
+  local bindir="$tree/system/bin"
+  mkdir -p "$appdir" "$initdir" "$bindir"
+
+  local tsv="$appdir/manifest.tsv"
+  : > "$tsv"
+
+  local pkg ver file pid bn copied=0
+  while IFS=$'\t' read -r pkg ver file pid; do
+    [ -n "$file" ] && [ -f "$file" ] || continue
+    bn="$(basename "$file")"
+    cp -f "$file" "$appdir/$pkg-$bn"
+    printf '%s\t%s\t%s\t%s\n' "$pkg" "$ver" "$pid" "$pkg-$bn" >> "$tsv"
+    copied=$((copied + 1))
+  done < <(jq -r '[.package, .version, .file, (.package_id // "")] | @tsv' "$manifest")
+
+  [ "$copied" -gt 0 ] || return 0
+
+  cat > "$bindir/bedrock-seed-apps.sh" <<'EOF'
+#!/system/bin/sh
+# Seed bundled /data APKs on first boot (or after a factory reset).
+# Records each installed key in /data/bedrock/db/seeded-apps so later boots
+# do not re-push or overwrite user updates/uninstalls.
+
+MANIFEST="/system/etc/bedrock/data-apps/manifest.tsv"
+APPDIR="/system/etc/bedrock/data-apps"
+STATE_DIR="/data/bedrock/db"
+STATE_FILE="$STATE_DIR/seeded-apps"
+
+[ -f "$MANIFEST" ] || exit 0
+mkdir -p "$STATE_DIR"
+touch "$STATE_FILE"
+
+while IFS="$(printf '\t')" read -r pkg ver pid fname; do
+  [ -n "$fname" ] || continue
+  key="${pkg}@${ver}"
+  if grep -qxF "$key" "$STATE_FILE" 2>/dev/null; then
+    continue
+  fi
+  apk="$APPDIR/$fname"
+  [ -f "$apk" ] || continue
+  if pm install -r "$apk" >/dev/null 2>&1; then
+    printf '%s\n' "$key" >> "$STATE_FILE"
+  fi
+done < "$MANIFEST"
+EOF
+  chmod 0755 "$bindir/bedrock-seed-apps.sh"
+
+  cat > "$initdir/bedrock-seed-apps.rc" <<'EOF'
+on property:sys.boot_completed=1
+    start bedrock_seed_apps
+
+service bedrock_seed_apps /system/bin/sh /system/bin/bedrock-seed-apps.sh
+    user root
+    group root
+    oneshot
+    disabled
+EOF
+  chmod 0644 "$initdir/bedrock-seed-apps.rc"
+  say "bundled $copied /data APK(s) into /system/etc/bedrock/data-apps with first-boot init script"
 }
 
 _builtin_grabbers_dir(){
