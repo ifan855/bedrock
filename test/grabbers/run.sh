@@ -69,18 +69,21 @@ trim(){ local p="${1#./}"; case "$p" in "."|"/") p="." ;; *) p="${p#/}" ;; esac;
 attr_of(){ awk -F'\t' -v p="$(trim "$1")" '$1==p{print $2"\t"$3"\t"$4; f=1} END{if(!f) print "0\t0\t0644"}' "$model/.meta"; }
 ino_of(){ awk -F'\t' -v p="$(trim "$1")" '$1==p{print 100+NR; f=1} END{if(!f) print 999}' "$model/.meta"; }
 caps_of(){ awk -F'\t' -v p="$(trim "$1")" '$1==p{print $2}' "$model/.caps" 2>/dev/null || true; }
+# the real debugfs stat prints the inode's type; the grabber's resolution
+# reads it (a tree grab must land on a real directory, never a symlink)
+type_of(){ local p="$model/$(trim "$1")"; if [ "$p" = "$model/." ] || [ -d "$p" ]; then printf directory; elif [ -L "$p" ]; then printf symlink; else printf regular; fi; }
 run(){ # one command, prints what the real debugfs would print
   case "$1" in
     stat\ *)
       local rel uid gid mode cap
       rel="$(trim "$(printf '%s' "$1" | sed 's/^stat "\(.*\)"$/\1/')")"
-      if [ "$rel" != "." ] && [ ! -e "$model/$rel" ]; then
+      if [ "$rel" != "." ] && [ ! -e "$model/$rel" ] && [ ! -L "$model/$rel" ]; then
         echo "stat: File not found by ext2_lookup" >&2; return 1
       fi
       read -r uid gid mode <<< "$(attr_of "$rel")"
       # real debugfs prints "Mode:  0%03o": permission bits only, four digits
-      printf 'Inode: %s   Type: regular    Mode:  0%03o   Flags: 0x0\nUser: %5s   Group: %5s   Size: 0\n' \
-        "$(ino_of "$rel")" "$(( 8#${mode} & 07777 ))" "$uid" "$gid"
+      printf 'Inode: %s   Type: %s    Mode:  0%03o   Flags: 0x0\nUser: %5s   Group: %5s   Size: 0\n' \
+        "$(ino_of "$rel")" "$(type_of "$rel")" "$(( 8#${mode} & 07777 ))" "$uid" "$gid"
       cap="$(caps_of "$rel")"
       if [ -n "$cap" ]; then
         printf 'Extended attributes:\n  security.capability (20) = %s \n' "$cap"
@@ -91,7 +94,9 @@ run(){ # one command, prints what the real debugfs would print
       src="$(printf '%s' "$1" | sed 's/^rdump "\([^"]*\)" "\(.*\)"$/\1/')"
       dst="$(printf '%s' "$1" | sed 's/^rdump "\([^"]*\)" "\(.*\)"$/\2/')"
       rel="$(trim "$src")"
-      [ -e "$model/$rel" ] || { echo "rdump: File not found" >&2; return 1; }
+      # -L: the real rdump happily dumps a (dangling) symlink; the device-root
+      # layout test below depends on the stub reproducing exactly that
+      [ -e "$model/$rel" ] || [ -L "$model/$rel" ] || { echo "rdump: File not found" >&2; return 1; }
       mkdir -p "$dst"
       if [ "$rel" = "." ]; then cp -a "$model/." "$dst/"; rm -f "$dst/.meta" "$dst/.caps"
       else cp -a "$model/$rel" "$dst/"; fi
@@ -202,6 +207,60 @@ if [ -f "$WORK/gsi.zip" ]; then
   fi
 else
   echo "  note: zip not installed; zip path skipped"
+fi
+
+echo "-- device-root layout: compat symlinks at the image root must never win"
+# What Google's GSI zips ship (Android 13 and up): the image root is the
+# DEVICE root /, the real system tree lives under system/, and bin/etc/init
+# are symlinks pointing INTO the image — dangling on the build host, exactly
+# like in the real GSI. Grabbing /system/bin through the image root would
+# copy the dangling symlink and die with "extraction ... did not produce a
+# directory"; the resolution has to find system/bin instead.
+DR="$WORK/devroot"
+mkdir -p "$DR/system/bin" "$DR/system/etc" "$DR/system/system_ext/priv-app/SysUI" \
+         "$WORK/cache-d" "$WORK/out-d"
+printf 'real init\n' > "$DR/system/bin/init"
+printf 'ro.build.version.release=18\n' > "$DR/system/etc/build.prop"
+printf 'ui apk\n' > "$DR/system/system_ext/priv-app/SysUI/SysUI.apk"
+ln -s /system/bin "$DR/bin"
+ln -s /system/etc "$DR/etc"
+ln -s /system/bin/init "$DR/init"
+printf 'bin\t0\t0\t0120777\netc\t0\t0\t0120777\ninit\t0\t0\t0120777\nsystem/bin\t0\t2000\t040755\nsystem/bin/init\t0\t0\t0100755\nsystem/etc\t0\t0\t040755\nsystem/etc/build.prop\t0\t0\t0100644\nsystem/system_ext\t0\t0\t040755\nsystem/system_ext/priv-app\t0\t0\t040755\nsystem/system_ext/priv-app/SysUI\t0\t0\t040755\nsystem/system_ext/priv-app/SysUI/SysUI.apk\t0\t0\t0100644\n' > "$DR/.meta"
+grabdr(){ # FROM TO MODE [env...]
+  local from="$1" to="$2" mode="$3"; shift 3
+  rm -rf "$WORK/out-d" "$WORK/out-d.meta"; mkdir -p "$WORK/out-d"
+  env "$@" STUB_FS="$DR" PATH="$WORK/stub:$PATH" \
+    SOURCE_KIND=gsi SOURCE_URL="file://$WORK/system.img" SOURCE_SHA256="$IMG_SHA" \
+    CACHE="$WORK/cache-d" OUT="$WORK/out-d" ANDROID_VERSION=18 \
+    GRAB_ARGS='{}' GRAB_FROM="$from" GRAB_TO="$to" GRAB_MODE="$mode" \
+    GRAB_META="$WORK/out-d.meta" \
+    bash "$GSI" >"$WORK/grabd.log" 2>&1
+}
+if grabdr /system/bin /system/bin tree \
+   && grep -q "device-root image" "$WORK/grabd.log" \
+   && [ ! -L "$WORK/out-d/system/bin" ] \
+   && [ "$(cat "$WORK/out-d/system/bin/init" 2>/dev/null)" = "real init" ]; then
+  pass "tree grab landed the real system/bin tree"
+else
+  fail "device-root tree grab"; show "$WORK/grabd.log"
+fi
+if [ -f "$WORK/out-d.meta" ] && grep -qx ". 0 2000 0755" "$WORK/out-d.meta" \
+   && grep -qx "init 0 0 0755" "$WORK/out-d.meta"; then
+  pass "device-root tree ownership read from the image"
+else
+  fail "device-root ownership: $(tr '\n' ' ' < "$WORK/out-d.meta" 2>/dev/null)"
+fi
+if grabdr /system/etc/build.prop /system/etc/build.prop file \
+   && [ "$(cat "$WORK/out-d/system/etc/build.prop" 2>/dev/null)" = "ro.build.version.release=18" ]; then
+  pass "file grab resolves under system/ in a device-root image"
+else
+  fail "device-root file grab"; show "$WORK/grabd.log"
+fi
+if grabdr /system/system_ext/priv-app /system/system_ext/priv-app tree \
+   && [ -f "$WORK/out-d/system/system_ext/priv-app/SysUI/SysUI.apk" ]; then
+  pass "flattened system_ext tree resolves under system/"
+else
+  fail "device-root system_ext grab"; show "$WORK/grabd.log"
 fi
 
 echo "-- missing extractor is refused with an explanation"
@@ -345,6 +404,91 @@ if command -v fuse2fs >/dev/null 2>&1; then
   fi
 else
   echo "  note: fuse2fs not installed; mount backend not tested"
+fi
+
+echo "-- real ext4 image, device-root layout: what Google's GSI zips ship"
+if command -v mke2fs >/dev/null 2>&1; then
+  FIXD="$WORK/rfsd"
+  mkdir -p "$FIXD/system/bin" "$FIXD/system/etc"
+  printf 'real init\n' > "$FIXD/system/bin/init"
+  chmod 0755 "$FIXD/system/bin/init"
+  printf 'props\n' > "$FIXD/system/etc/build.prop"
+  ln -s /system/bin "$FIXD/bin"
+  ln -s /system/etc "$FIXD/etc"
+  ln -s /system/bin/init "$FIXD/init"
+  mke2fs -q -F -t ext4 -b 4096 -d "$FIXD" "$WORK/real-device.img" 8192
+  RD_SHA="$(sha256sum "$WORK/real-device.img" | awk '{print $1}')"
+  rgrabd(){ # FROM TO MODE [env...]
+    local from="$1" to="$2" mode="$3"; shift 3
+    rm -rf "$WORK/rout-d" "$WORK/rout-d.meta"; mkdir -p "$WORK/rout-d"
+    env "$@" SOURCE_KIND=gsi SOURCE_URL="file://$WORK/real-device.img" SOURCE_SHA256="$RD_SHA" \
+      CACHE="$WORK/rcache-d" OUT="$WORK/rout-d" ANDROID_VERSION=18 \
+      GRAB_ARGS='{}' GRAB_FROM="$from" GRAB_TO="$to" GRAB_MODE="$mode" \
+      GRAB_META="$WORK/rout-d.meta" \
+      bash "$GSI" >"$WORK/real-d.log" 2>&1
+  }
+  if rgrabd /system/bin /system/bin tree \
+     && grep -q "device-root image" "$WORK/real-d.log" \
+     && [ ! -L "$WORK/rout-d/system/bin" ] \
+     && [ "$(cat "$WORK/rout-d/system/bin/init" 2>/dev/null)" = "real init" ]; then
+    pass "device-root ext4: /system/bin grabbed the real tree"
+  else
+    fail "device-root ext4: grab"; show "$WORK/real-d.log"
+  fi
+  # the fixture image carries the build user's own ids (mke2fs -d cannot chown
+  # unprivileged), so the numbers to expect are whatever the fixture has
+  WANT_DOT=". $(stat -c %u "$FIXD/system/bin") $(stat -c %g "$FIXD/system/bin") 0775"
+  WANT="init $(stat -c %u "$FIXD/system/bin/init") $(stat -c %g "$FIXD/system/bin/init") 0755"
+  if grep -qx "$WANT_DOT" "$WORK/rout-d.meta" 2>/dev/null \
+     && grep -qx "$WANT" "$WORK/rout-d.meta" 2>/dev/null; then
+    pass "device-root ext4: ownership declared ($WANT)"
+  else
+    fail "device-root ext4: ownership missing: $(tr '\n' ' ' < "$WORK/rout-d.meta" 2>/dev/null)"
+  fi
+  if rgrabd /system/etc/build.prop /system/etc/build.prop file \
+     && [ "$(cat "$WORK/rout-d/system/etc/build.prop" 2>/dev/null)" = "props" ]; then
+    pass "device-root ext4: file grab"
+  else
+    fail "device-root ext4: file grab"; show "$WORK/real-d.log"
+  fi
+else
+  echo "  note: mke2fs not available; device-root ext4 test skipped"
+fi
+
+echo "-- real erofs image, device-root layout: erofs-utils path"
+if command -v mkfs.erofs >/dev/null 2>&1 && command -v fsck.erofs >/dev/null 2>&1; then
+  FIXE="$WORK/rfse"
+  mkdir -p "$FIXE/system/bin/open"
+  printf 'real init\n' > "$FIXE/system/bin/init"; chmod 0755 "$FIXE/system/bin/init"
+  printf 'mode probe\n' > "$FIXE/system/bin/modes"; chmod 0666 "$FIXE/system/bin/modes"
+  printf 'nested\n' > "$FIXE/system/bin/open/leaf"
+  chmod 0777 "$FIXE/system/bin/open"
+  ln -s /system/bin "$FIXE/bin"
+  mkfs.erofs "$WORK/real-erofs.img" "$FIXE" >/dev/null 2>&1
+  RE_SHA="$(sha256sum "$WORK/real-erofs.img" | awk '{print $1}')"
+  rm -rf "$WORK/rout-e" "$WORK/rout-e.meta"; mkdir -p "$WORK/rout-e"
+  if SOURCE_KIND=gsi SOURCE_URL="file://$WORK/real-erofs.img" SOURCE_SHA256="$RE_SHA" \
+     CACHE="$WORK/rcache-e" OUT="$WORK/rout-e" ANDROID_VERSION=18 GRAB_ARGS='{}' \
+     GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree \
+     GRAB_META="$WORK/rout-e.meta" \
+     bash "$GSI" >"$WORK/real-e.log" 2>&1 \
+     && grep -q "device-root image" "$WORK/real-e.log" \
+     && [ ! -L "$WORK/rout-e/system/bin" ] \
+     && [ "$(cat "$WORK/rout-e/system/bin/init" 2>/dev/null)" = "real init" ]; then
+    pass "device-root erofs: /system/bin grabbed the real tree"
+  else
+    fail "device-root erofs: grab"; show "$WORK/real-e.log"
+  fi
+  # fsck.erofs extracts with the build user's umask unless --preserve-perms;
+  # the grabber asks for it, so the image's modes must survive
+  if [ "$(stat -c %a "$WORK/rout-e/system/bin/modes" 2>/dev/null)" = "666" ] \
+     && [ "$(stat -c %a "$WORK/rout-e/system/bin/open" 2>/dev/null)" = "777" ]; then
+    pass "device-root erofs: modes survive the extraction"
+  else
+    fail "device-root erofs: modes $(stat -c %a "$WORK/rout-e/system/bin/modes" 2>/dev/null)/$(stat -c %a "$WORK/rout-e/system/bin/open" 2>/dev/null) (want 666/777)"
+  fi
+else
+  echo "  note: erofs-utils not installed; erofs test skipped"
 fi
 
 echo

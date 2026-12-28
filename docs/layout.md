@@ -26,9 +26,10 @@ and grab paths are written the way they appear under a running system:
 
 ## How the grabber resolves them
 
-The `gsi` grabber unzips the GSI zip, converts sparse images, mounts each
-`*.img` read-only, and resolves every grab path against a merged view —
-trying the flattened layout first, then a separate image:
+The `gsi` grabber unzips the GSI zip, converts sparse images, reads each
+`*.img` (extracting with debugfs/fsck.erofs, or mounting it via FUSE), and
+resolves every grab path against a merged view — trying the flattened layout
+first, then a separate image:
 
 ```
 /system/system_ext/X  ->  system.img:/system_ext/X   (flattened)
@@ -39,6 +40,34 @@ trying the flattened layout first, then a separate image:
 
 So a repo can switch layouts by shipping the separate images without touching
 package files.
+
+## Which layout the system.img uses
+
+The mapping above needs one more input: where the system tree lives inside
+system.img. GSI zips ship it in one of two layouts, and the grabber detects
+which per image (does image-root `system` exist as a real directory?):
+
+- **device-root** — what Google's GSI zips have shipped since Android 13. The
+  image root is the *device* root `/`, holding compatibility symlinks
+  (`bin -> /system/bin`, `etc -> /system/etc`, `init -> /system/bin/init`,
+  ...) beside the real system tree under `system/`. Resolving `/system/bin`
+  against the image root would grab the dangling `bin` symlink and fail with
+  `extraction /system/bin did not produce a directory`, so `/system/X`
+  resolves to `system.img:system/X`:
+
+  ```
+  /system/bin            ->  system.img:system/bin
+  /system/system_ext/X   ->  system.img:system/system_ext/X   (flattened)
+  /system/product/X      ->  system.img:system/product/X      (flattened)
+  ```
+
+- **system-as-root** — older GSIs and third-party zips. The image root *is*
+  /system, so `/system/X` resolves to `system.img:X`.
+
+Either way the separate-image candidates (`system_ext.img:/X`,
+`product.img:/X`, `vendor.img:/X`) stay last in the list, and a tree grab
+never lands on a symlink: a candidate must be a real directory in the image,
+so the compatibility symlinks cannot win even if a zip carries both.
 
 ## Where files land in the built image
 

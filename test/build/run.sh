@@ -41,30 +41,42 @@ cleanup(){
 trap cleanup EXIT
 
 # ---------------------------------------------------------------- fixture GSI
-# A GSI is system-as-root: the image root *is* /system, so build.prop and
-# init.rc sit at the root of the image, and system_ext/product are directories
-# at that root too.
+# The layout Google's GSI zips actually ship (Android 13 and up): a
+# DEVICE-ROOT image. The image root is the device root /, holding
+# compatibility symlinks (bin -> /system/bin, etc -> /system/etc) beside the
+# real system tree under system/. Every grab below keeps its "running system"
+# path (/system/...) — resolving them through those symlinks instead of the
+# real tree is what made builds die with "extraction /system/bin did not
+# produce a directory".
 FS="$WORK/fsroot"
-mkdir -p "$FS/bin" "$FS/etc/permissions" "$FS/fonts" "$FS/framework" \
-         "$FS/priv-app/Settings" "$FS/system_ext/priv-app/SystemUI" \
-         "$FS/system_ext/priv-app/Launcher3QuickStep" "$FS/lib64" "$FS/apex"
-printf 'ro.build.version.release=18\nro.build.id=FIXTURE\n' > "$FS/build.prop"
-printf 'import /init.environ.rc\n' > "$FS/init.rc"
-printf '#!/system/bin/sh\necho init\n' > "$FS/bin/init"
-printf 'shell stub\n' > "$FS/bin/sh"
-printf '127.0.0.1 localhost\n' > "$FS/etc/hosts"
-printf '<permissions/>\n' > "$FS/etc/permissions/platform.xml"
-printf '<permissions fixture="google"/>\n' > "$FS/etc/permissions/privapp-permissions-google.xml"
-printf 'font stub\n' > "$FS/fonts/Roboto-Regular.ttf"
-printf 'jar stub\n' > "$FS/framework/framework.jar"
-printf 'apk stub\n' > "$FS/framework/com.google.android.extensions.jar"
-printf 'Settings apk stub\n' > "$FS/priv-app/Settings/Settings.apk"
-printf 'SystemUI apk stub\n' > "$FS/system_ext/priv-app/SystemUI/SystemUI.apk"
-printf 'Launcher apk stub\n' > "$FS/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk"
-printf 'libc stub\n' > "$FS/lib64/libc.so"
-printf 'apex stub\n' > "$FS/apex/com.android.runtime.apex"
-chmod 0755 "$FS/bin/init" "$FS/bin/sh"
-chmod 0644 "$FS/build.prop" "$FS/init.rc"
+mkdir -p "$FS/system/bin" "$FS/system/etc/permissions" "$FS/system/fonts" \
+         "$FS/system/framework" "$FS/system/priv-app/Settings" \
+         "$FS/system/system_ext/priv-app/SystemUI" \
+         "$FS/system/system_ext/priv-app/Launcher3QuickStep" \
+         "$FS/system/lib64" "$FS/system/apex"
+printf 'ro.build.version.release=18\nro.build.id=FIXTURE\n' > "$FS/system/build.prop"
+printf 'import /init.environ.rc\n' > "$FS/system/init.rc"
+printf '#!/system/bin/sh\necho init\n' > "$FS/system/bin/init"
+printf 'shell stub\n' > "$FS/system/bin/sh"
+printf '127.0.0.1 localhost\n' > "$FS/system/etc/hosts"
+printf '<permissions/>\n' > "$FS/system/etc/permissions/platform.xml"
+printf '<permissions fixture="google"/>\n' > "$FS/system/etc/permissions/privapp-permissions-google.xml"
+printf 'font stub\n' > "$FS/system/fonts/Roboto-Regular.ttf"
+printf 'jar stub\n' > "$FS/system/framework/framework.jar"
+printf 'apk stub\n' > "$FS/system/framework/com.google.android.extensions.jar"
+printf 'Settings apk stub\n' > "$FS/system/priv-app/Settings/Settings.apk"
+printf 'SystemUI apk stub\n' > "$FS/system/system_ext/priv-app/SystemUI/SystemUI.apk"
+printf 'Launcher apk stub\n' > "$FS/system/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk"
+printf 'libc stub\n' > "$FS/system/lib64/libc.so"
+printf 'apex stub\n' > "$FS/system/apex/com.android.runtime.apex"
+chmod 0755 "$FS/system/bin/init" "$FS/system/bin/sh"
+chmod 0644 "$FS/system/build.prop" "$FS/system/init.rc"
+# the compatibility symlinks the real GSI carries at its image root: they
+# answer "exists" for every /system path and must lose the resolution to the
+# real tree under system/
+ln -s /system/bin "$FS/bin"
+ln -s /system/etc "$FS/etc"
+ln -s /system/bin/init "$FS/init"
 
 # a plain file fetched NATIVELY (inline file:// source, pinned sha256): no
 # grabber involved — bedrock downloads, verifies and places it itself
@@ -72,7 +84,7 @@ printf 'drop-in stub\n' > "$WORK/drop-in.conf"
 DROP_SHA="$(sha256sum "$WORK/drop-in.conf" | awk '{print $1}')"
 
 LABEL="u:object_r:system_file:s0"
-setfattr -n security.selinux -v "$LABEL" "$FS/bin/init" 2>/dev/null || true
+setfattr -n security.selinux -v "$LABEL" "$FS/system/bin/init" 2>/dev/null || true
 
 mke2fs -q -F -t ext4 -b 4096 -d "$FS" "$WORK/system.img" 16384   # 64 MiB
 # a GSI zip also carries vbmeta.img, which is not a filesystem: the grabber must
@@ -380,8 +392,8 @@ FSC="$(find "$BEDROCK_HOME/staging" -name fs_config -type f | head -n1)"
 # uid/gid in fs_config are the *fixture image's* ownership, which is whoever
 # built the fixture (root in a rootful CI job, the runner otherwise) — the point
 # is that they are read out of the image rather than assumed to be 0:0.
-FIX_UID="$(stat -c %u "$FS/bin/init")"
-FIX_GID="$(stat -c %g "$FS/bin/init")"
+FIX_UID="$(stat -c %u "$FS/system/bin/init")"
+FIX_GID="$(stat -c %g "$FS/system/bin/init")"
 if [ -n "$FSC" ]; then
   # mode may be written 755 or 0755: both are the same octal to make_ext4fs
   if grep -q "^bin/init $FIX_UID $FIX_GID 0*755" "$FSC"; then

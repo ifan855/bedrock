@@ -15,15 +15,17 @@ license     = "Apache-2.0"
 # /system/media (boot animation, audio) and /system/overlay (RROs) are likewise
 # grabbed here as unconditional system-partition trees, optional for GSIs that omit them.
 #
-# The image-root files are grabbed here too. A GSI is system-as-root: its image
-# root *is* /system, so build.prop, init.rc, init.environ.rc and ueventd.rc live
-# at the root of the partition and are not inside any tree grabbed below. They
-# cannot be skipped: without build.prop init has no ro.* properties (no
-# ro.zygote, no ro.build.version.release — zygote never starts), and without the
-# rc files there are no services at all. build.prop and init.rc are required;
-# the rest are optional because their location and existence move between
-# releases (10+ keeps the main rc under /system/etc/init/hw, which the /system/etc
-# grab above already covers).
+# The image-root files are grabbed here too. build.prop, init.rc,
+# init.environ.rc and ueventd.rc live at the root of the system partition and
+# are not inside any tree grabbed below. They cannot all be skipped: without
+# build.prop init has no ro.* properties (no ro.zygote, no
+# ro.build.version.release — zygote never starts), and without rc files there
+# are no services at all. build.prop is required; the rest are optional
+# because their location and existence move between releases: 10+ keeps the
+# main rc under /system/etc/init/hw (which the /system/etc grab above already
+# covers), and the device-root images Google's GSI zips ship since Android 13
+# carry the partition files under /system inside the image — the grabber
+# resolves /system/... paths there either way.
 
 [[version]]
 id      = "*"
@@ -94,11 +96,16 @@ from         = "/system/build.prop"
 to           = "/system/build.prop"
 type         = "file"
 
+# optional: Android 10+ moved the main rc to /system/etc/init/hw/init.rc,
+# which the /system/etc grab above already covers, and device-root GSI images
+# (Android 13+) have no init.rc at the partition root at all. 8/9-style images
+# still carry it at the root, and this grab fills it in when it is there.
 [[version.grab]]
 source       = "gsi:$version"
 from         = "/system/init.rc"
 to           = "/system/init.rc"
 type         = "file"
+args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:$version"

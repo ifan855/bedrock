@@ -19,8 +19,9 @@
 # filesystem images, so getting files out of a GSI means unpacking the zip,
 # converting the sparse images, and reading a filesystem. This grabber
 # formalizes that, caches every stage keyed by sha256, and resolves grab paths
-# against the "running system" view of the GSI:
-#   /system/...            -> system.img root
+# against the "running system" view of the GSI. GSIs ship system.img in one of
+# two layouts (see the resolution rules at section 5):
+#   /system/...            -> the system tree, wherever the image puts it
 #   /system/system_ext/... -> system_ext content (flattened in system.img or in system_ext.img)
 #   /system/product/...    -> product content  (same idea)
 #
@@ -310,12 +311,19 @@ mount_image(){ # BASE -> sets MOUNTED[BASE]
 #     which is the only cheap way to get the image's real uid/gid and file
 #     capabilities without root.
 _dbgfs(){ # IMG COMMAND
-  debugfs -R "$2" "$1" 2>/dev/null
+  # stderr flows through: _ext4_dump filters the expected unprivileged chown
+  # noise out of it and shows the rest, so a failing rdump never dies silently
+  debugfs -R "$2" "$1"
 }
 _ext4_has(){ # IMG PATH
   local out
   out="$(_dbgfs "$1" "stat \"$2\"" 2>&1 || true)"
   case "$out" in *"Inode:"*) return 0 ;; *) return 1 ;; esac
+}
+_ext4_isdir(){ # IMG PATH
+  local out
+  out="$(_dbgfs "$1" "stat \"$2\"" 2>&1 || true)"
+  case "$out" in *"Type: directory"*) return 0 ;; *) return 1 ;; esac
 }
 _ext4_dump(){ # IMG PATH DESTDIR -> prints the extracted path
   local img="$1" p="${2#/}" dest="$3" out
@@ -402,37 +410,92 @@ _ext4_meta(){ # IMG TOP TREE -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=
   rm -f "$cmds" "$out"
 }
 
-_erofs_has(){ # BASE PATH
-  local base="$1" p="$2" out
-  if command -v dump.erofs >/dev/null 2>&1; then
-    out="$(dump.erofs --path="$p" "${RAWFILE[$base]}" 2>&1 || true)"
-    case "$out" in *"File not found"*|"") return 1 ;; *) return 0 ;; esac
+# erofs tools, for the record: fsck.erofs has never grown a --path option — it
+# extracts the whole image or nothing — while dump.erofs answers single-path
+# questions with --path and prints the entry type on its second line
+# ("... directory", "... regular file", "... symlink file"). dump.erofs exits 0
+# even for a missing path; the "Path : /..." line is what says the entry exists.
+_erofs_path(){ # BASE PATH -> dump.erofs --path output, empty if the path is absent
+  local base="$1" p="${2#/}" q out
+  case "$p" in ""|"."|"/") q="/" ;; *) q="$p" ;; esac
+  out="$(dump.erofs --path="$q" "${RAWFILE[$base]}" 2>/dev/null || true)"
+  if printf '%s\n' "$out" | grep -Fxq "Path : /$q"; then
+    printf '%s\n' "$out"
+    return 0
   fi
-  # no dump.erofs: extract into a scratch dir and see what appears
-  local t; t="$(mktemp -d "$WORK/probe.XXXXXX")"
-  local ok=1
-  fsck.erofs --extract="$t" --path="$p" "${RAWFILE[$base]}" >/dev/null 2>&1 || ok=0
-  [ "$ok" = 1 ] && [ -n "$(ls -A "$t" 2>/dev/null)" ] && { rm -rf "$t"; return 0; }
-  rm -rf "$t"; return 1
+  return 1
+}
+_erofs_isdir(){ # BASE PATH
+  local base="$1" p="${2#/}" t out
+  if command -v dump.erofs >/dev/null 2>&1; then
+    out="$(_erofs_path "$base" "$p")" || return 1
+    # the second output line ends in the entry type: "directory", "regular
+    # file" or "symlink file"
+    case "$out" in *" directory"*) return 0 ;; *) return 1 ;; esac
+  fi
+  if t="$(_erofs_full_tree "$base")"; then
+    case "$p" in ""|"."|"/") return 0 ;; esac
+    [ -d "$t/$p" ]; return
+  fi
+  return 1
+}
+
+# The whole-image scratch fsck.erofs leaves behind. Cached under $CACHE and
+# shared by every grab of this image: extract once, then move subtrees out of
+# it per grab.
+declare -A EROFSTREE=()
+_erofs_full_tree(){ # BASE -> prints the extracted tree, or fails
+  local base="$1" d tmp i
+  [ -n "${EROFSTREE[$base]:-}" ] && { printf '%s' "${EROFSTREE[$base]}"; return 0; }
+  d="$CACHE/parts/erofs-full.$CACHE_KEY.$base"
+  if [ ! -d "$d" ]; then
+    local -a xa=()
+    # --xattrs makes the extractor try to set security.* labels; only root can,
+    # and the image labels what needs labeling anyway, so ask for it only as root.
+    [ "$(id -u)" = 0 ] && xa=( --xattrs )
+    for i in 1 2; do
+      tmp="$d.tmp.$$.$i"; rm -rf "$tmp"; mkdir -p "$tmp"
+      # --preserve-perms keeps the image's modes past the build user's umask;
+      # try without it for old fsck.erofs versions that lack the flag
+      if { [ "$i" = 1 ] && fsck.erofs --extract="$tmp" --preserve-perms "${xa[@]}" "${RAWFILE[$base]}" >/dev/null 2>&1; } \
+         || { [ "$i" = 2 ] && fsck.erofs --extract="$tmp" "${xa[@]}" "${RAWFILE[$base]}" >/dev/null 2>&1; }; then
+        mv -f "$tmp" "$d"
+        break
+      fi
+      rm -rf "$tmp"
+      [ "$i" = 2 ] && return 1
+    done
+  fi
+  EROFSTREE[$base]="$d"
+  printf '%s' "$d"
+}
+_erofs_has(){ # BASE PATH
+  local base="$1" p="${2#/}" t
+  if command -v dump.erofs >/dev/null 2>&1; then
+    _erofs_path "$base" "$p" >/dev/null
+    return
+  fi
+  # no dump.erofs: answer from the full-extraction scratch
+  if t="$(_erofs_full_tree "$base")"; then
+    case "$p" in ""|"."|"/") return 0 ;; esac
+    [ -e "$t/$p" ] || [ -L "$t/$p" ]
+    return
+  fi
+  return 1
 }
 _erofs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
-  local base="$1" p="$2" dest="$3" t bn
-  t="$(mktemp -d "$WORK/erofs.XXXXXX")"
-  local -a xa=()
-  # --xattrs makes the extractor try to set security.* labels; only root can, and
-  # the image labels what needs labeling anyway, so ask for it only as root.
-  [ "$(id -u)" = 0 ] && xa=( --xattrs )
-  fsck.erofs --extract="$t" --path="$p" "${xa[@]}" "${RAWFILE[$base]}" >/dev/null 2>&1 \
-    || { rm -rf "$t"; die "fsck.erofs failed to extract $p from $base.img"; }
-  bn="$(basename "$p")"
+  local base="$1" p="${2#/}" dest="$3" t bn
+  t="$(_erofs_full_tree "$base")" || die "fsck.erofs failed to extract $p from $base.img"
   mkdir -p "$dest"
   if [ "$p" = "/" ] || [ "$p" = "." ]; then
-    cp -a "$t/." "$dest/" ; rm -rf "$t"; printf '%s' "$dest"
-  elif [ -e "$t/$bn" ] || [ -L "$t/$bn" ]; then
-    rm -rf "$dest/$bn"; mv -f "$t/$bn" "$dest/"; rm -rf "$t"; printf '%s' "$dest/$bn"
+    cp -a "$t/." "$dest/"; printf '%s' "$dest"
+  elif [ -e "$t/$p" ] || [ -L "$t/$p" ]; then
+    # land the object at dest/<last component>, the same shape debugfs rdump
+    # produces, which is what the tree and file branches of section 7 expect
+    bn="$(basename "$p")"
+    rm -rf "$dest/${bn:?}"; mv -f "$t/$p" "$dest/$bn"; printf '%s' "$dest/$bn"
   else
-    # some versions put the extracted object directly under the target
-    rm -rf "$dest"; mkdir -p "$dest"; cp -a "$t/." "$dest/"; rm -rf "$t"; printf '%s' "$dest"
+    die "$p is missing from the fsck.erofs extraction of $base.img"
   fi
 }
 
@@ -450,6 +513,20 @@ fs_has(){ # BASE PATH
   esac
 }
 
+fs_isdir(){ # BASE PATH -> 0 if PATH is a real directory in image BASE
+  local base="$1" p="${2#/}"
+  case "$p" in ""|"."|"/") return 0 ;; esac
+  case "${IBACKEND[$base]}" in
+    mount) mount_image "$base" || return 1
+           [ -d "${MOUNTED[$base]}/$p" ] ;;
+    *) case "${KIND[$base]}" in
+         ext4)  _ext4_isdir "${RAWFILE[$base]}" "$p" ;;
+         erofs) _erofs_isdir "$base" "$p" ;;
+         *) return 1 ;;
+       esac ;;
+  esac
+}
+
 fs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
   local base="$1" p="${2#/}" dest="$3"
   [ -n "$p" ] || p="."
@@ -460,8 +537,11 @@ fs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
       ( cd "${MOUNTED[$base]}" && tar --xattrs --xattrs-include='*' -cf - -- "$p" ) \
         | ( cd "$dest" && tar --xattrs --xattrs-include='*' -xf - ) \
         || return 1
+      # tar preserves the path's own layout under dest, so the dumped object
+      # sits at dest/<p> (device-root candidates like system/bin are nested) —
+      # report where it really landed, not where a basename would put it
       if [ "$p" = "." ]; then printf '%s' "$dest"
-      else printf '%s' "$dest/$(basename "$p")"; fi ;;
+      else printf '%s' "$dest/$p"; fi ;;
     *)
       case "${KIND[$base]}" in
         ext4)  _ext4_dump "${RAWFILE[$base]}" "$p" "$dest" ;;
@@ -501,28 +581,68 @@ _fs_meta_uncached(){ # BASE PATH [TREE]
 }
 
 # --------------------------------------- 5. resolve GRAB_FROM against the GSI
-# Grab paths are "running system" paths. A GSI normally ships one system.img
-# with system_ext/product flattened inside (image root == /system root), but a
-# repo may also ship them as separate images; both layouts resolve here:
-#   /system/system_ext/X  -> system.img:system_ext/X   then system_ext.img:X
-#   /system/product/X     -> system.img:product/X      then product.img:X
-# The flattened candidate keeps the system_ext//product/ prefix — dropping it
-# would resolve to the *main* /etc, /framework, ... and silently grab the wrong
-# tree.
+# Grab paths are "running system" paths. GSIs ship system.img in one of two
+# layouts, and both resolve here:
+#
+#   device-root (what Google's GSI zips ship — Android 13 and up): the image
+#     root is the DEVICE root /, holding compatibility symlinks (bin ->
+#     /system/bin, etc -> /system/etc, init -> /system/bin/init, ...) beside
+#     the real system tree under system/. Resolving /system/X against the
+#     image root would grab those symlinks instead of the tree — rdump copies
+#     the dangling symlink itself and the build dies with "extraction of
+#     /system/bin did not produce a directory". So /system/* maps to system/*
+#     inside the image:
+#       /system/bin            -> system.img:system/bin
+#       /system/system_ext/X   -> system.img:system/system_ext/X  then system_ext.img:X
+#       /system/product/X      -> system.img:system/product/X     then product.img:X
+#
+#   system-as-root (older GSIs, third-party zips): the image root *is* /system,
+#     so /system/X maps to image root X:
+#       /system/bin            -> system.img:bin
+#       /system/system_ext/X   -> system.img:system_ext/X  then system_ext.img:X
+#
+# The layout is detected once from the system image (image-root "system" is a
+# real directory = device-root). The flattened candidate keeps the
+# system_ext//product/ prefix — dropping it would resolve to the *main* /etc,
+# /framework, ... and silently grab the wrong tree. On top of the mapping, a
+# TREE grab only accepts a candidate that is a real directory in the image, so
+# a compatibility symlink can never win the resolution: the walk falls through
+# to the next candidate (the real tree, or a separate partition image) instead.
+SYSTEM_DEVICE_ROOT=0
+if [ -n "${RAWFILE[system]:-}" ] && fs_isdir system "system"; then
+  SYSTEM_DEVICE_ROOT=1
+  say "system.img is a device-root image: /system paths resolve under system/ inside the image"
+fi
+
 resolve_candidates(){
   local f="$1"
-  case "$f" in
-    /system)              printf 'system\t.\n' ;;
-    /system/system_ext/*) printf 'system\tsystem_ext/%s\nsystem_ext\t%s\n' "${f#/system/system_ext/}" "${f#/system/system_ext/}" ;;
-    /system/product/*)    printf 'system\tproduct/%s\nproduct\t%s\n'       "${f#/system/product/}"     "${f#/system/product/}" ;;
-    /system/vendor/*)     printf 'system\tvendor/%s\nvendor\t%s\n'         "${f#/system/vendor/}"      "${f#/system/vendor/}" ;;
-    /system/*)            printf 'system\t%s\n'                            "${f#/system/}" ;;
-    /system_ext/*)        printf 'system_ext\t%s\nsystem\tsystem_ext/%s\n' "${f#/system_ext/}" "${f#/system_ext/}" ;;
-    /product/*)           printf 'product\t%s\nsystem\tproduct/%s\n'       "${f#/product/}"     "${f#/product/}" ;;
-    /vendor/*)            printf 'vendor\t%s\nsystem\tvendor/%s\n'         "${f#/vendor/}"      "${f#/vendor/}" ;;
-    /)                    printf 'system\t.\n' ;;
-    *) return 1 ;;
-  esac
+  if [ "$SYSTEM_DEVICE_ROOT" = 1 ]; then
+    case "$f" in
+      /system)              printf 'system\tsystem\n' ;;
+      /system/system_ext/*) printf 'system\tsystem/system_ext/%s\nsystem_ext\t%s\n' "${f#/system/system_ext/}" "${f#/system/system_ext/}" ;;
+      /system/product/*)    printf 'system\tsystem/product/%s\nproduct\t%s\n'    "${f#/system/product/}"     "${f#/system/product/}" ;;
+      /system/vendor/*)     printf 'system\tsystem/vendor/%s\nvendor\t%s\n'      "${f#/system/vendor/}"      "${f#/system/vendor/}" ;;
+      /system/*)            printf 'system\tsystem/%s\n'                         "${f#/system/}" ;;
+      /system_ext/*)        printf 'system_ext\t%s\nsystem\tsystem/system_ext/%s\n' "${f#/system_ext/}" "${f#/system_ext/}" ;;
+      /product/*)           printf 'product\t%s\nsystem\tsystem/product/%s\n'    "${f#/product/}"            "${f#/product/}" ;;
+      /vendor/*)            printf 'vendor\t%s\nsystem\tsystem/vendor/%s\n'      "${f#/vendor/}"             "${f#/vendor/}" ;;
+      /)                    printf 'system\tsystem\n' ;;
+      *) return 1 ;;
+    esac
+  else
+    case "$f" in
+      /system)              printf 'system\t.\n' ;;
+      /system/system_ext/*) printf 'system\tsystem_ext/%s\nsystem_ext\t%s\n' "${f#/system/system_ext/}" "${f#/system/system_ext/}" ;;
+      /system/product/*)    printf 'system\tproduct/%s\nproduct\t%s\n'       "${f#/system/product/}"     "${f#/system/product/}" ;;
+      /system/vendor/*)     printf 'system\tvendor/%s\nvendor\t%s\n'         "${f#/system/vendor/}"      "${f#/system/vendor/}" ;;
+      /system/*)            printf 'system\t%s\n'                            "${f#/system/}" ;;
+      /system_ext/*)        printf 'system_ext\t%s\nsystem\tsystem_ext/%s\n' "${f#/system_ext/}" "${f#/system_ext/}" ;;
+      /product/*)           printf 'product\t%s\nsystem\tproduct/%s\n'       "${f#/product/}"     "${f#/product/}" ;;
+      /vendor/*)            printf 'vendor\t%s\nsystem\tvendor/%s\n'         "${f#/vendor/}"      "${f#/vendor/}" ;;
+      /)                    printf 'system\t.\n' ;;
+      *) return 1 ;;
+    esac
+  fi
 }
 
 SRC_BASE=""
@@ -530,7 +650,12 @@ SRC_REL=""
 while IFS=$'\t' read -r MK REL; do
   [ -n "${RAWFILE[$MK]:-}" ] || continue
   if fs_has "$MK" "$REL"; then
-    SRC_BASE="$MK"; SRC_REL="$REL"; break
+    # a tree grab must land on a real directory: an image-root compatibility
+    # symlink also answers fs_has, but dumping it would copy the dangling link
+    # itself rather than the tree it points into
+    if [ "$GRAB_MODE" != "tree" ] || fs_isdir "$MK" "$REL"; then
+      SRC_BASE="$MK"; SRC_REL="$REL"; break
+    fi
   fi
 done < <(resolve_candidates "$GRAB_FROM")
 

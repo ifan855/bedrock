@@ -523,7 +523,7 @@ A grabber must:
 4. **Write only into `$OUT`.** Never modify `$CACHE` or anything outside `$OUT`.
 5. **Exit nonzero on any failure.** bedrock aborts the build.
 
-The `gsi` grabber is the reference implementation. It downloads the GSI into `$CACHE` (keyed by sha256), converts a sparse image to raw if needed, and reads the requested path out of it. Two backends, and the default needs neither root nor `/dev/fuse`:
+The `gsi` grabber is the reference implementation. It downloads the GSI into `$CACHE` (keyed by sha256), converts a sparse image to raw if needed, and reads the requested path out of it — resolving `/system/...` against whichever layout the system.img uses: Google's GSI zips ship a **device-root** image (image root = device root `/`, compatibility symlinks beside the real tree under `system/`), older GSIs and third-party zips ship **system-as-root** (image root = /system). See [Which layout the system.img uses](docs/layout.md#which-layout-the-systemimg-uses). Two backends, and the default needs neither root nor `/dev/fuse`:
 
 | Backend | How | Needs | Carries |
 | --- | --- | --- | --- |
