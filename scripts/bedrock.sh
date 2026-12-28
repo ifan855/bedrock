@@ -2288,7 +2288,10 @@ cmd_build(){
 
   # ---- cache lifecycle: by default sources downloaded during this build are
   # removed after it; --cache keeps them for the next build. Entries that were
-  # cached before the build are never touched.
+  # cached before the build are never touched. A source's entry holds
+  # everything derived from it (the GSI grabber's extracted images included),
+  # so this one removal — only ever called once the whole build is done,
+  # never per grab — is what deletes the extracted copies too.
   _cache_drop_new "$keys_before" "$keep_cache"
   return 0
 }
@@ -3579,6 +3582,18 @@ cmd_gc(){
     rm -rf "$BEDROCK_CACHE/files/$key"; removed=$((removed + 1))
   done
   say "gc: removed $removed cache entr(y/ies)"
+  # Extracted GSI images now live inside their files/<key> entry, so the loop
+  # above (and _cache_drop_new after a build) removes them with it. Sweep the
+  # places they used to live — parts/erofs-full.* whole-image trees and the
+  # meta/ ownership cache were never deleted — and per-grab work dirs left
+  # behind by killed grabs.
+  local stale swept=0
+  for stale in "$BEDROCK_CACHE"/parts/erofs-full.* "$BEDROCK_CACHE"/meta \
+               "$BEDROCK_CACHE"/work/gsi-* "$BEDROCK_CACHE"/work/gh-*; do
+    [ -e "$stale" ] || continue
+    rm -rf "$stale"; swept=1
+  done
+  [ "$swept" = 0 ] || say "gc: swept legacy/stale extracted-image scratch"
   # staging: keep the newest 3 builds
   local builds
   builds="$(ls -1d "$BEDROCK_STAGING"/build-* 2>/dev/null | sort | head -n -3)"
@@ -3717,7 +3732,9 @@ bedrock — compose Android system images from packages. See README.md.
   build [-o FILE] [--cache] [--format ext4|erofs|auto] [--sparse] [--allow-unpinned]
         [--no-live-apks]   compose system.img from the plan (raw image by default);
                            /data apps are installed live when a device is reachable
-                           (an app-only plan needs no image at all)
+                           (an app-only plan needs no image at all). Sources and
+                           their extracted images are cached for the whole build
+                           and removed when it finishes; --cache keeps them
         [--gsi URL|PATH] [--gsi-sha256 HEX]
                            build from your own GSI instead of the URLs the repos
                            pin: a URL, or a path to a GSI zip or a bare system.img.

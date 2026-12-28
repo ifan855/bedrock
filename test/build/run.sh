@@ -333,6 +333,47 @@ if grep -q "contributed no files" "$WORK/build.log"; then
   fail "a package contributed nothing: $(grep 'contributed no files' "$WORK/build.log" | head -n1)"
 fi
 
+echo "-- extracted GSI cache: unpacked once per build, dropped only after it"
+# Every package grab below reads the same GSI zip: the grabber must unzip and
+# sparse-convert it exactly once and serve the remaining grabs from the
+# extracted system.img kept in the source's cache entry.
+N_EXTRACT="$(grep -c "extracting GSI archive into the cache" "$WORK/build.log" || true)"
+if [ "$N_EXTRACT" = 1 ]; then
+  pass "GSI unzipped/converted exactly once for all grabs"
+else
+  fail "GSI extracted $N_EXTRACT time(s), want 1"; sed 's/^/    /' "$WORK/build.log"
+fi
+if grep -q "using cached extracted GSI images" "$WORK/build.log"; then
+  pass "later grabs reused the extracted system.img"
+else
+  fail "later grabs did not reuse the extracted system.img"; sed 's/^/    /' "$WORK/build.log"
+fi
+# This build downloaded the GSI, so its entry (zip + extracted images) is
+# removed now that the build is done — and not before (the grabs above needed it).
+if [ ! -e "$BEDROCK_HOME/cache/files/$SHA" ]; then
+  pass "downloaded GSI entry (zip + extracted images) removed after the build"
+else
+  fail "GSI cache entry left behind after build: $BEDROCK_HOME/cache/files/$SHA"
+fi
+
+echo "-- build --cache keeps the extracted GSI for the next build"
+IMG2="$WORK/out2/system.img"
+if bash "$BEDROCK" build --cache -o "$IMG2" >"$WORK/build-cache.log" 2>&1; then
+  pass "second build (--cache) succeeded"
+else
+  fail "second build (--cache) failed"; sed 's/^/    /' "$WORK/build-cache.log"
+fi
+if [ -s "$BEDROCK_HOME/cache/files/$SHA/extracted/raw/system.img" ]; then
+  pass "--cache kept the extracted system.img after the build"
+else
+  fail "--cache did not keep the extracted system.img"
+fi
+if grep -q "using cached extracted GSI images" "$WORK/build-cache.log"; then
+  pass "later grabs of the --cache build reused the extracted system.img"
+else
+  fail "--cache build re-extracted per grab"; sed 's/^/    /' "$WORK/build-cache.log"
+fi
+
 MNT="$WORK/mnt"
 # Inspect the image: fuse2fs when FUSE is available, debugfs rdump otherwise
 # (same fallback the grabber uses; labels are lost, content checks are not).

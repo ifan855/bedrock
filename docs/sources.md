@@ -57,9 +57,15 @@ pinned to the exact release and the sha256 published on its release page.
 ## Cache behavior
 
 - A cached GSI is reused: same sha256, no download.
+- A GSI zip is unpacked and sparse-converted **once per source**, not once per
+  grab: the extracted images (and, for erofs, the whole-image tree) stay in
+  the source's cache entry (`cache/files/<sha256>/extracted/`, …) and every
+  grab of that source reads from them.
 - After a successful build bedrock **removes the GSIs it downloaded during that
-  build**, unless you pass `--cache` (or `BEDROCK_KEEP_CACHE=1`). Cache entries
-  that existed before the build are never touched by this cleanup.
+  build** — extracted images included — unless you pass `--cache` (or
+  `BEDROCK_KEEP_CACHE=1`). The removal happens only once the whole build is
+  done, never between grabs. Cache entries that existed before the build are
+  never touched by this cleanup.
 - `bedrock gc` removes entries not referenced by the current plan.
 - `bedrock build` also skips the GSI entirely when every grab can be satisfied
   from the **host system**: on-device (or with `BEDROCK_HOST_SYSTEM_ROOT=`),

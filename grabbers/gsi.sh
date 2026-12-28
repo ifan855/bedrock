@@ -19,8 +19,12 @@
 # filesystem images, so getting files out of a GSI means unpacking the zip,
 # converting the sparse images, and reading a filesystem. This grabber
 # formalizes that, caches every stage keyed by sha256, and resolves grab paths
-# against the "running system" view of the GSI. GSIs ship system.img in one of
-# two layouts (see the resolution rules at section 5):
+# against the "running system" view of the GSI. The unpacked, converted images
+# are cached in the source's cache entry and reused by every grab of that
+# source — a build runs this grabber once per grab, but the zip is unpacked
+# and sparse-converted only once (see section 3); the entry, extracted images
+# included, is dropped by bedrock only after the whole build finishes. GSIs
+# ship system.img in one of two layouts (see the resolution rules at section 5):
 #   /system/...            -> the system tree, wherever the image puts it
 #   /system/system_ext/... -> system_ext content (flattened in system.img or in system_ext.img)
 #   /system/product/...    -> product content  (same idea)
@@ -190,10 +194,22 @@ else
 fi
 
 # ------------------------------------------- 3. unzip (or take a bare image)
+# bedrock runs this grabber once per grab, and a plan grabs the same GSI
+# dozens of times — so unzip + sparse-conversion happen ONCE per source, not
+# once per grab. The images they produce are cached in $CACHE_DIR/extracted
+# (raw/<base>.img plus a manifest), and every later grab reads from there.
+# Living inside $CACHE_DIR is what ties them to the source's lifecycle: the
+# entry survives the whole build no matter how many grabs it feeds, bedrock
+# drops a newly downloaded entry only when the build is done (--cache keeps
+# it, extracted images and all, for the next build), and `bedrock gc` removes
+# it with the entry. Nothing here is deleted per grab.
+#
+# Only per-grab scratch — mounts, debugfs stat command files, the single-file
+# temp — lives in $WORK and is removed on exit.
 WORK="$CACHE/work/gsi-$$"
-RAW="$WORK/raw"
-mkdir -p "$WORK/unzip" "$RAW"
+mkdir -p "$WORK"
 MOUNT_LIST=()
+EXTRACT_STAGE=""
 cleanup(){
   local m
   for m in "${MOUNT_LIST[@]:-}"; do
@@ -201,54 +217,110 @@ cleanup(){
     (fusermount3 -u "$m" 2>/dev/null || fusermount -u "$m" 2>/dev/null || umount "$m" 2>/dev/null) || true
   done
   rm -rf "$WORK"
+  [ -z "${EXTRACT_STAGE:-}" ] || rm -rf "$EXTRACT_STAGE"
   [ -z "${TMP_OUT_DIR:-}" ] || rm -rf "$TMP_OUT_DIR"
 }
 trap cleanup EXIT
 
-MAGIC4="$(head -c4 "$ZIP_PATH" | od -An -tx1 | tr -d ' \n')"
-if [ "$MAGIC4" = "504b0304" ]; then
-  command -v unzip >/dev/null 2>&1 || die "unzip is required (zip, unzip)"
-  unzip -oq "$ZIP_PATH" -d "$WORK/unzip" || die "unzip failed on $ZIP_PATH"
-else
-  # not a zip: the user pointed straight at a filesystem image (`bedrock build
-  # --gsi system.img`). Name it system.img so the resolutions below work.
-  say "not a zip archive; treating the download as a bare filesystem image"
-  cp -f "$ZIP_PATH" "$WORK/unzip/system.img"
-fi
-
-shopt -s nullglob
-IMGS=( "$WORK/unzip"/*.img "$WORK/unzip"/*/*.img )
-shopt -u nullglob
-[ "${#IMGS[@]}" -gt 0 ] || die "no .img files found inside the GSI zip"
-
+EXTRACT_DIR="$CACHE_DIR/extracted"
+RAW="$EXTRACT_DIR/raw"
 declare -A RAWFILE=() KIND=() IBACKEND=()
-for IMG in "${IMGS[@]}"; do
-  BASE="$(basename "$IMG" .img)"
-  [ -n "${RAWFILE[$BASE]:-}" ] && continue
-  RAWIMG="$RAW/$BASE.img"
-  MAGIC="$(head -c4 "$IMG" | od -An -tx1 | tr -d ' \n')"
-  if [ "$MAGIC" = "3aff26ed" ]; then
-    command -v simg2img >/dev/null 2>&1 \
-      || die "the GSI ships a sparse image; install simg2img (android-sdk-libsparse-utils)"
-    simg2img "$IMG" "$RAWIMG" || die "simg2img failed on $IMG"
+
+# The cache is only trusted while it still describes the archive it was built
+# from: source.stat records the zip's size+mtime at extraction time, and
+# every image the manifest lists must still be there, non-empty. Anything
+# else (first grab, a replaced archive, a deleted raw image) rebuilds it.
+ZIP_STAT="$(_local_stat "$ZIP_PATH")"
+_extracted_valid(){
+  [ -f "$EXTRACT_DIR/source.stat" ] && [ -s "$EXTRACT_DIR/images.tsv" ] || return 1
+  [ "$(cat "$EXTRACT_DIR/source.stat")" = "$ZIP_STAT" ] || return 1
+  local b k f
+  while IFS=$'\t' read -r b k f; do
+    [ -n "$b" ] || continue
+    case "$k" in ext4|erofs) ;; *) return 1 ;; esac
+    case "$f" in ""|"."|".."|*/*) return 1 ;; esac   # the manifest holds bare names
+    [ -s "$RAW/$f" ] || return 1
+  done < "$EXTRACT_DIR/images.tsv"
+  return 0
+}
+_load_extracted(){ # manifest -> RAWFILE/KIND
+  RAWFILE=(); KIND=()
+  local b k f
+  while IFS=$'\t' read -r b k f; do
+    [ -n "$b" ] || continue
+    RAWFILE[$b]="$RAW/$f"; KIND[$b]="$k"
+  done < "$EXTRACT_DIR/images.tsv"
+}
+
+if _extracted_valid; then
+  _load_extracted
+  say "using cached extracted GSI images: $EXTRACT_DIR"
+else
+  # Build the extraction in a staging dir inside $CACHE_DIR and publish it by
+  # rename, manifest last: a grab killed mid-unzip leaves staging scratch
+  # (removed by the exit trap), never a half-populated cache the next grab
+  # would trust.
+  EXTRACT_STAGE="$(mktemp -d "$CACHE_DIR/.extracted.XXXXXX")"
+  mkdir -p "$EXTRACT_STAGE/unzip" "$EXTRACT_STAGE/raw"
+  say "extracting GSI archive into the cache: $EXTRACT_DIR (reused by every grab of this source)"
+
+  MAGIC4="$(head -c4 "$ZIP_PATH" | od -An -tx1 | tr -d ' \n')"
+  if [ "$MAGIC4" = "504b0304" ]; then
+    command -v unzip >/dev/null 2>&1 || die "unzip is required (zip, unzip)"
+    unzip -oq "$ZIP_PATH" -d "$EXTRACT_STAGE/unzip" || die "unzip failed on $ZIP_PATH"
   else
-    cp -f "$IMG" "$RAWIMG"
+    # not a zip: the user pointed straight at a filesystem image (`bedrock build
+    # --gsi system.img`). Name it system.img so the resolutions below work.
+    say "not a zip archive; treating the download as a bare filesystem image"
+    cp -f "$ZIP_PATH" "$EXTRACT_STAGE/unzip/system.img"
   fi
-  # offset 1024: erofs superblock magic (0xE0F5E1E2); offset 1080: ext4 magic (0xEF53)
-  FMAGIC="$(dd if="$RAWIMG" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"
-  EMAGIC="$(dd if="$RAWIMG" bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')"
-  if [ "$EMAGIC" = "e2e1f5e0" ]; then
-    RAWFILE[$BASE]="$RAWIMG"; KIND[$BASE]="erofs"
-  elif [ "$FMAGIC" = "53ef" ]; then
-    RAWFILE[$BASE]="$RAWIMG"; KIND[$BASE]="ext4"
-  else
-    # Not a filesystem image: GSI zips sometimes ship vbmeta.img (or a boot
-    # image) next to system.img. That is not an error — skip it and keep going.
-    say "skipping $BASE.img: not an ext4/erofs filesystem (magic at 1024: $EMAGIC)"
-    rm -f "$RAWIMG"
-  fi
-done
-[ "${#RAWFILE[@]}" -gt 0 ] || die "no readable filesystem image inside the GSI zip (found: ${IMGS[*]##*/})"
+
+  shopt -s nullglob
+  IMGS=( "$EXTRACT_STAGE/unzip"/*.img "$EXTRACT_STAGE/unzip"/*/*.img )
+  shopt -u nullglob
+  [ "${#IMGS[@]}" -gt 0 ] || die "no .img files found inside the GSI zip"
+
+  for IMG in "${IMGS[@]}"; do
+    BASE="$(basename "$IMG" .img)"
+    [ -n "${RAWFILE[$BASE]:-}" ] && continue
+    RAWIMG="$EXTRACT_STAGE/raw/$BASE.img"
+    MAGIC="$(head -c4 "$IMG" | od -An -tx1 | tr -d ' \n')"
+    if [ "$MAGIC" = "3aff26ed" ]; then
+      command -v simg2img >/dev/null 2>&1 \
+        || die "the GSI ships a sparse image; install simg2img (android-sdk-libsparse-utils)"
+      simg2img "$IMG" "$RAWIMG" || die "simg2img failed on $IMG"
+    else
+      cp -f "$IMG" "$RAWIMG"
+    fi
+    # offset 1024: erofs superblock magic (0xE0F5E1E2); offset 1080: ext4 magic (0xEF53)
+    FMAGIC="$(dd if="$RAWIMG" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    EMAGIC="$(dd if="$RAWIMG" bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    if [ "$EMAGIC" = "e2e1f5e0" ]; then
+      KIND[$BASE]="erofs"
+    elif [ "$FMAGIC" = "53ef" ]; then
+      KIND[$BASE]="ext4"
+    else
+      # Not a filesystem image: GSI zips sometimes ship vbmeta.img (or a boot
+      # image) next to system.img. That is not an error — skip it and keep going.
+      say "skipping $BASE.img: not an ext4/erofs filesystem (magic at 1024: $EMAGIC)"
+      rm -f "$RAWIMG"
+      continue
+    fi
+    RAWFILE[$BASE]="$RAWIMG"
+    printf '%s\t%s\t%s\n' "$BASE" "${KIND[$BASE]}" "$BASE.img" >> "$EXTRACT_STAGE/images.tsv"
+  done
+  [ -s "$EXTRACT_STAGE/images.tsv" ] || die "no readable filesystem image inside the GSI zip (found: ${IMGS[*]##*/})"
+  # The unpacked members have served their purpose — every filesystem image is
+  # converted into raw/ above — so they are not kept: holding the zip, its
+  # unpacked (sparse) images and the raw images at once would triple the cache.
+  rm -rf "$EXTRACT_STAGE/unzip"
+  printf '%s\n' "$ZIP_STAT" > "$EXTRACT_STAGE/source.stat"
+
+  rm -rf "$EXTRACT_DIR"
+  mv "$EXTRACT_STAGE" "$EXTRACT_DIR"
+  EXTRACT_STAGE=""
+  _load_extracted
+fi
 
 # ------------------------------------------------------- 4. image access layer
 # One interface, two backends. Everything below section 5 works the same either
@@ -440,15 +512,21 @@ _erofs_isdir(){ # BASE PATH
   return 1
 }
 
-# The whole-image scratch fsck.erofs leaves behind. Cached under $CACHE and
-# shared by every grab of this image: extract once, then move subtrees out of
-# it per grab.
+# The whole-image tree fsck.erofs extracts. Cached in this source's cache
+# entry ($CACHE_DIR/erofs-full.<base>), beside the raw image it came from, and
+# shared by every grab of this image: extract once, then copy subtrees out of
+# it per grab. Living under $CACHE_DIR ties it to the source's lifecycle —
+# reused for the whole build (and across builds under --cache), removed with
+# the entry when bedrock drops newly downloaded sources after the build, or
+# by `bedrock gc`. A sibling "<tree>.complete" marker commits it: the tree
+# itself is the image root, so no marker file can live inside it.
 declare -A EROFSTREE=()
 _erofs_full_tree(){ # BASE -> prints the extracted tree, or fails
   local base="$1" d tmp i
   [ -n "${EROFSTREE[$base]:-}" ] && { printf '%s' "${EROFSTREE[$base]}"; return 0; }
-  d="$CACHE/parts/erofs-full.$CACHE_KEY.$base"
-  if [ ! -d "$d" ]; then
+  d="$CACHE_DIR/erofs-full.$base"
+  if [ ! -d "$d" ] || [ ! -f "$d.complete" ]; then
+    rm -rf "$d" "$d.complete"
     local -a xa=()
     # --xattrs makes the extractor try to set security.* labels; only root can,
     # and the image labels what needs labeling anyway, so ask for it only as root.
@@ -460,6 +538,7 @@ _erofs_full_tree(){ # BASE -> prints the extracted tree, or fails
       if { [ "$i" = 1 ] && fsck.erofs --extract="$tmp" --preserve-perms "${xa[@]}" "${RAWFILE[$base]}" >/dev/null 2>&1; } \
          || { [ "$i" = 2 ] && fsck.erofs --extract="$tmp" "${xa[@]}" "${RAWFILE[$base]}" >/dev/null 2>&1; }; then
         mv -f "$tmp" "$d"
+        : > "$d.complete"
         break
       fi
       rm -rf "$tmp"
@@ -491,9 +570,11 @@ _erofs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
     cp -a "$t/." "$dest/"; printf '%s' "$dest"
   elif [ -e "$t/$p" ] || [ -L "$t/$p" ]; then
     # land the object at dest/<last component>, the same shape debugfs rdump
-    # produces, which is what the tree and file branches of section 7 expect
+    # produces, which is what the tree and file branches of section 7 expect.
+    # Copy, never move: the tree is the cached whole-image extraction, and a
+    # later grab may need this subtree — or something under it — again.
     bn="$(basename "$p")"
-    rm -rf "$dest/${bn:?}"; mv -f "$t/$p" "$dest/$bn"; printf '%s' "$dest/$bn"
+    rm -rf "$dest/${bn:?}"; cp -a "$t/$p" "$dest/$bn"; printf '%s' "$dest/$bn"
   else
     die "$p is missing from the fsck.erofs extraction of $base.img"
   fi
@@ -555,9 +636,11 @@ fs_meta(){ # BASE PATH [TREE] -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities
   local base="$1" p="${2#/}" tree="${3:-}" ck cd
   [ -n "$p" ] || p=""
   # one process per image, but several packages grab overlapping subtrees of the
-  # same image, so the answer is cached by image + path
+  # same image, so the answer is cached by image + path. The cache lives in
+  # this source's entry ($CACHE_DIR/meta), so it shares the entry's lifecycle:
+  # kept for the whole build, dropped with it afterwards unless --cache.
   ck="$(printf '%s|%s|%s' "$CACHE_KEY" "$base" "$p" | sha256sum | awk '{print $1}')"
-  cd="$CACHE/meta"
+  cd="$CACHE_DIR/meta"
   mkdir -p "$cd"
   if [ -s "$cd/$ck.tsv" ]; then cat "$cd/$ck.tsv"; return 0; fi
   _fs_meta_uncached "$base" "$p" "$tree" | tee "$cd/$ck.tsv"

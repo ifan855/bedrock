@@ -209,6 +209,42 @@ else
   echo "  note: zip not installed; zip path skipped"
 fi
 
+echo "-- extracted images are cached: the zip is unpacked once, not per grab"
+# bedrock runs the grabber once per grab and a plan grabs one GSI dozens of
+# times. The unpacked + converted system.img must therefore survive a grab
+# in the source's cache entry and be read from there by the next one — which
+# is also what keeps it around for the whole build (bedrock removes the entry
+# only when the build is done, unless --cache).
+if [ -f "$WORK/gsi.zip" ]; then
+  rm -rf "$WORK/out" "$WORK/out.meta"; mkdir -p "$WORK/out"
+  if STUB_FS="$FS" PATH="$WORK/stub:$PATH" SOURCE_KIND=gsi SOURCE_URL="file://$WORK/gsi.zip" \
+     SOURCE_SHA256="$ZIP_SHA" CACHE="$WORK/cache2" OUT="$WORK/out" ANDROID_VERSION=18 \
+     GRAB_ARGS='{}' GRAB_FROM=/system/bin GRAB_TO=/system/bin GRAB_MODE=tree \
+     GRAB_META="$WORK/out.meta" bash "$GSI" >"$WORK/zip2.log" 2>&1 \
+     && grep -q "using cached extracted GSI images" "$WORK/zip2.log" \
+     && [ -s "$WORK/cache2/files/$ZIP_SHA/extracted/raw/system.img" ] \
+     && [ "$(cat "$WORK/out/system/bin/init" 2>/dev/null | tail -n1)" = "echo init" ]; then
+    pass "second grab reused the extracted system.img (no re-unzip), still there after the grab"
+  else
+    fail "extracted-image cache not reused"; show "$WORK/zip2.log"
+  fi
+
+  echo "-- a damaged extracted cache is rebuilt, not trusted"
+  rm -f "$WORK/cache2/files/$ZIP_SHA/extracted/raw/system.img"
+  rm -rf "$WORK/out" "$WORK/out.meta"; mkdir -p "$WORK/out"
+  if STUB_FS="$FS" PATH="$WORK/stub:$PATH" SOURCE_KIND=gsi SOURCE_URL="file://$WORK/gsi.zip" \
+     SOURCE_SHA256="$ZIP_SHA" CACHE="$WORK/cache2" OUT="$WORK/out" ANDROID_VERSION=18 \
+     GRAB_ARGS='{}' GRAB_FROM=/system/etc GRAB_TO=/system/etc GRAB_MODE=tree \
+     GRAB_META="$WORK/out.meta" bash "$GSI" >"$WORK/zip3.log" 2>&1 \
+     && grep -q "extracting GSI archive into the cache" "$WORK/zip3.log" \
+     && [ -s "$WORK/cache2/files/$ZIP_SHA/extracted/raw/system.img" ] \
+     && [ -f "$WORK/out/system/etc/build.prop" ]; then
+    pass "missing raw image -> re-extracted once, content intact"
+  else
+    fail "damaged extracted cache not rebuilt"; show "$WORK/zip3.log"
+  fi
+fi
+
 echo "-- device-root layout: compat symlinks at the image root must never win"
 # What Google's GSI zips ship (Android 13 and up): the image root is the
 # DEVICE root /, the real system tree lives under system/, and bin/etc/init
@@ -487,6 +523,22 @@ if command -v mkfs.erofs >/dev/null 2>&1 && command -v fsck.erofs >/dev/null 2>&
     pass "device-root erofs: modes survive the extraction"
   else
     fail "device-root erofs: modes $(stat -c %a "$WORK/rout-e/system/bin/modes" 2>/dev/null)/$(stat -c %a "$WORK/rout-e/system/bin/open" 2>/dev/null) (want 666/777)"
+  fi
+  # The whole-image tree fsck.erofs extracted is cached in the source's entry
+  # and read (copied) from, never moved out of: a second grab of a subtree
+  # *inside* the tree the first grab took must still find it there.
+  rm -rf "$WORK/rout-e" "$WORK/rout-e.meta"; mkdir -p "$WORK/rout-e"
+  if SOURCE_KIND=gsi SOURCE_URL="file://$WORK/real-erofs.img" SOURCE_SHA256="$RE_SHA" \
+     CACHE="$WORK/rcache-e" OUT="$WORK/rout-e" ANDROID_VERSION=18 GRAB_ARGS='{}' \
+     GRAB_FROM=/system/bin/open GRAB_TO=/system/bin/open GRAB_MODE=tree \
+     GRAB_META="$WORK/rout-e.meta" \
+     bash "$GSI" >"$WORK/real-e2.log" 2>&1 \
+     && grep -q "using cached extracted GSI images" "$WORK/real-e2.log" \
+     && [ -d "$WORK/rcache-e/files/$RE_SHA/erofs-full.system" ] \
+     && [ "$(cat "$WORK/rout-e/system/bin/open/leaf" 2>/dev/null)" = "nested" ]; then
+    pass "device-root erofs: overlapping grab read from the cached tree (copy, not move)"
+  else
+    fail "device-root erofs: overlapping grab"; show "$WORK/real-e2.log"
   fi
 else
   echo "  note: erofs-utils not installed; erofs test skipped"
