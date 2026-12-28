@@ -1739,7 +1739,12 @@ _merge_pkg_tree(){ # PKGROOT TREE PKGNAME OVERRIDES(';'-separated)
   mkdir -p "$tree"
   local commf="$BEDROCK_TMP/merge.$$.txt" ownf="$BEDROCK_TMP/own.$$.txt"
   local skipf="$BEDROCK_TMP/skip.$$.txt"; : > "$skipf"
-  comm -12 \
+  # LC_ALL=C on comm itself, not just on the sorts producing its inputs:
+  # comm collates in the ambient locale, so under e.g. en_US.UTF-8 a
+  # C-sorted list reads as "file 1 is not in sorted order" to comm — and
+  # worse than the warning, its intersection comes out wrong, letting real
+  # path collisions between packages slip through the check below.
+  LC_ALL=C comm -12 \
     <(cd "$root" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort) \
     <(cd "$tree" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort) > "$commf" || true
   local rel tgt owner
@@ -2226,6 +2231,25 @@ cmd_build(){
             CACHE="$BEDROCK_CACHE" \
             bash "$gpath" || die "grabber failed for $pkgname@$pkgver ($gfrom)"
             ;;
+        esac
+      fi
+
+      # A grabber may land output at a resolved name other than the declared
+      # destination — the gsi grabber resolves an APEX module mount point
+      # (/system/apex/com.android.art) to the packaged file the image actually
+      # carries (com.android.art.apex, or .capex when compressed) — and
+      # reports the landed path as a "# bedrock-output:" line in its meta
+      # file. Adopt it: the produced-check, the ownership declaration and the
+      # /data diversion below all name paths from $EFTO and must name the
+      # file that exists. Grabbers that report nothing keep $EFTO as-is.
+      if [ ! -e "$OUTDIR$EFTO" ] && [ -f "$GRABMETA/$pkgname@$pkgver.g$j" ]; then
+        local _adjout
+        _adjout="$(sed -n 's/^# bedrock-output:[[:space:]]*//p' "$GRABMETA/$pkgname@$pkgver.g$j" | head -n 1)"
+        case "$_adjout" in
+          /*) case "$_adjout" in
+                */../*|*/..) ;;
+                *) [ -e "$OUTDIR$_adjout" ] && EFTO="$_adjout" ;;
+              esac ;;
         esac
       fi
 
@@ -3678,18 +3702,20 @@ cmd_diff(){
   fi
   local listA listB
   listA="$(mktemp)"; listB="$(mktemp)"
-  ( cd "$ma" && find . -mindepth 1 -type f -exec sha256sum {} \; ) | sed "s|\./|$a |" | sort > "$listA"
-  ( cd "$mb" && find . -mindepth 1 -type f -exec sha256sum {} \; ) | sed "s|\./|$b |" | sort > "$listB"
+  # LC_ALL=C throughout: sort/comm/join must all collate the same way, and
+  # it must not depend on the caller's locale (see _merge_pkg_tree).
+  ( cd "$ma" && find . -mindepth 1 -type f -exec sha256sum {} \; ) | sed "s|\./|$a |" | LC_ALL=C sort > "$listA"
+  ( cd "$mb" && find . -mindepth 1 -type f -exec sha256sum {} \; ) | sed "s|\./|$b |" | LC_ALL=C sort > "$listB"
   _unmount_image "$ma"; _unmount_image "$mb"
   rm -rf "$ma" "$mb"; rm -f "$tmpa" "$tmpb"
   say "added in B:"
-  awk '{print $1, $2}' "$listB" | sort > "$listB.k"
-  awk '{print $1, $2}' "$listA" | sort > "$listA.k"
-  comm -13 "$listA.k" "$listB.k" | head -50 | sed 's/^/  + /'
+  awk '{print $1, $2}' "$listB" | LC_ALL=C sort > "$listB.k"
+  awk '{print $1, $2}' "$listA" | LC_ALL=C sort > "$listA.k"
+  LC_ALL=C comm -13 "$listA.k" "$listB.k" | head -50 | sed 's/^/  + /'
   say "removed in B:"
-  comm -23 "$listA.k" "$listB.k" | head -50 | sed 's/^/  - /'
+  LC_ALL=C comm -23 "$listA.k" "$listB.k" | head -50 | sed 's/^/  - /'
   say "changed:"
-  join -j 1 <(awk '{print $2, $1}' "$listA" | sort) <(awk '{print $2, $1}' "$listB" | sort) \
+  LC_ALL=C join -j 1 <(awk '{print $2, $1}' "$listA" | LC_ALL=C sort) <(awk '{print $2, $1}' "$listB" | LC_ALL=C sort) \
     | awk '$2 != $3 {print "  ~ " $1}' | head -50
   rm -f "$listA" "$listB" "$listA.k" "$listB.k"
 }

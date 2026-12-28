@@ -41,6 +41,52 @@ first, then a separate image:
 So a repo can switch layouts by shipping the separate images without touching
 package files.
 
+## APEX modules: packaged files, not mounted directories
+
+APEX modules are the one case where a path seen on a *running* system does
+not exist in the image at all. `/apex/<module>` — bind-mounted at
+`/system/apex/<module>` on some builds — is a mount point `apexd` creates
+at boot. The image instead packs each module as a **file** inside an apex
+directory:
+
+```
+/system/apex/com.android.art.apex     (or .capex when the APEX is compressed)
+/system/apex/com.android.conscrypt.apex
+...
+```
+
+(Flattened-APEX builds instead carry the expanded directory
+`apex/<module>/`.) Resolving package paths from a running device
+(`adb ls /system/apex`) therefore produces grabs no image can satisfy —
+`path not found in the GSI: /system/apex/com.android.art` was exactly that.
+
+The rules the `gsi` grabber applies, for a grab of the module *root*
+(bare name, `.apex`, or `.capex`; under `/system/apex`, a flattened
+partition's `apex/` dir, or `/apex/`):
+
+1. the exact path as written (a flattened directory, or the exact file);
+2. the `.apex` sibling file;
+3. the `.capex` sibling file;
+4. the flattened `<module>` directory.
+
+A packed file keeps its real suffix at the destination — the grabber
+reports the landed path to bedrock (a `# bedrock-output:` line in the grab
+metadata), which adopts it in place of the declared `to`, so a `.capex`
+image never gets its payload mislabeled as `.apex`.
+
+Paths *inside* a module (`/apex/com.android.art/bin/dex2oat`) live inside
+the packed payload (`apex_payload.img`). They resolve only on flattened
+images, where they are plain paths; on packed images the grab fails with a
+message naming this, and the fix is to grab the module file (or the whole
+apex directory) instead.
+
+The robust package-level pattern — what this repo's packages do — is to
+grab the whole apex directory once (`android-apex`: `from = "/system/apex"`),
+preserving whatever filenames the image carries, and let packages that need
+a module depend on it rather than grabbing the mount point. That is how
+MediaProvider and PermissionController already work, and how
+`android-runtime` gets the ART APEX on Android 12+.
+
 ## Which layout the system.img uses
 
 The mapping above needs one more input: where the system tree lives inside

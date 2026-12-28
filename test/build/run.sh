@@ -69,6 +69,7 @@ printf 'SystemUI apk stub\n' > "$FS/system/system_ext/priv-app/SystemUI/SystemUI
 printf 'Launcher apk stub\n' > "$FS/system/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk"
 printf 'libc stub\n' > "$FS/system/lib64/libc.so"
 printf 'apex stub\n' > "$FS/system/apex/com.android.runtime.apex"
+printf 'capex stub\n' > "$FS/system/apex/com.android.other.capex"
 chmod 0755 "$FS/system/bin/init" "$FS/system/bin/sh"
 chmod 0644 "$FS/system/build.prop" "$FS/system/init.rc"
 # the compatibility symlinks the real GSI carries at its image root: they
@@ -211,6 +212,24 @@ from   = "/system/system_ext/priv-app/SystemUI/SystemUI.apk"
 to     = "/system/system_ext/priv-app/SystemUI/SystemUI.apk"
 type   = "file"
 
+# APEX modules by their mount-point spellings. /system/apex/com.android.runtime
+# does not exist in the image (apexd mounts the packaged .apex file there at
+# boot), and this image carries com.android.other only as a .capex — both
+# grabs must resolve to the packaged files base's tree grab already placed
+# (identical content, so the merge accepts them), and bedrock must adopt the
+# .capex name the grabber reports instead of the declared .apex one.
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/apex/com.android.runtime"
+to     = "/system/apex/com.android.runtime"
+type   = "tree"
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/apex/com.android.other.apex"
+to     = "/system/apex/com.android.other.apex"
+type   = "file"
+
 [[version.grab]]
 source    = "gsi:$version"
 partition = "priv-app"
@@ -332,6 +351,21 @@ fi
 if grep -q "contributed no files" "$WORK/build.log"; then
   fail "a package contributed nothing: $(grep 'contributed no files' "$WORK/build.log" | head -n1)"
 fi
+# ui's APEX grabs overlap base's /system/apex tree, so the merge's comm runs
+# on real overlapping path lists: under a UTF-8 locale a C-sorted list fed to
+# a locale-collating comm used to warn "file 1 is not in sorted order" (and
+# compute a wrong intersection). The grabs resolving at all is also the proof
+# that mount-point spellings land on the packaged files.
+if grep -q "not in sorted order" "$WORK/build.log"; then
+  fail "comm sorted-order warning during merge: $(grep 'not in sorted order' "$WORK/build.log" | head -n1)"
+else
+  pass "no comm sorted-order warning during merge"
+fi
+if grep -q "APEX module mount point" "$WORK/build.log"; then
+  pass "APEX mount-point grabs resolved to the packaged files"
+else
+  fail "APEX mount-point resolution did not happen"; sed 's/^/    /' "$WORK/build.log"
+fi
 
 echo "-- extracted GSI cache: unpacked once per build, dropped only after it"
 # Every package grab below reads the same GSI zip: the grabber must unzip and
@@ -373,6 +407,11 @@ if grep -q "using cached extracted GSI images" "$WORK/build-cache.log"; then
 else
   fail "--cache build re-extracted per grab"; sed 's/^/    /' "$WORK/build-cache.log"
 fi
+if grep -q "not in sorted order" "$WORK/build-cache.log"; then
+  fail "comm sorted-order warning during --cache build merge"
+else
+  pass "no comm sorted-order warning during --cache build"
+fi
 
 MNT="$WORK/mnt"
 # Inspect the image: fuse2fs when FUSE is available, debugfs rdump otherwise
@@ -392,7 +431,8 @@ if [ "$mounted" = 1 ]; then
   # image root is the content of /system: build.prop sits at the root
   for f in build.prop init.rc bin/init etc/hosts etc/drop-in.conf fonts/Roboto-Regular.ttf \
            system_ext/priv-app/SystemUI/SystemUI.apk \
-           priv-app/Settings/Settings.apk framework/framework.jar; do
+           priv-app/Settings/Settings.apk framework/framework.jar \
+           apex/com.android.runtime.apex apex/com.android.other.capex; do
     if [ -e "$MNT/$f" ]; then pass "image contains $f"; else fail "image is missing $f"; fi
   done
   if [ "$(cat "$MNT/etc/drop-in.conf" 2>/dev/null)" = "drop-in stub" ]; then

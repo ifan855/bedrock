@@ -7,6 +7,13 @@ name        = "android-apex"
 description = "Updatable APEX modules shipped in the GSI (10+); empty on 8/9"
 license     = "Apache-2.0"
 
+# The whole directory is grabbed as-is, preserving whatever filenames the
+# image carries: one packaged FILE per module on packed GSIs
+# (com.android.art.apex, or .capex when compressed), expanded directories on
+# flattened builds. That is what lets other packages (android-runtime)
+# rely on this dependency instead of grabbing /system/apex/<module> — a
+# runtime mount point that does not exist in the image at all.
+
 # Versions 8 and 9 declare no grabs: those releases have no APEX directory.
 
 [[version]]
