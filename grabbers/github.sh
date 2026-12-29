@@ -56,16 +56,41 @@ else
   mv -f "$TMP" "$TARBALL"
 fi
 
-WORK="$(mktemp -d "$CACHE/work/gh-XXXXXX")"
-cleanup(){ rm -rf "$WORK"; [ -z "${TMP_OUT_DIR:-}" ] || rm -rf "$TMP_OUT_DIR"; }
+TMP_OUT_DIR=""
+cleanup(){ [ -z "${TMP_OUT_DIR:-}" ] || rm -rf "$TMP_OUT_DIR"; }
 trap cleanup EXIT
-mkdir -p "$WORK/extract"
-tar -xzf "$TARBALL" -C "$WORK/extract"
+
+# Extract the archive once, into this source's cache entry, and reuse it for
+# every grab of the source: bedrock runs this grabber once per grab, and
+# re-extracting the whole archive per grab (into scratch the exit trap then
+# deleted) was pure repetition. Living in $CACHE_DIR ties the extraction's
+# life to the tarball's: kept for the whole build, dropped with a newly
+# downloaded entry when the build finishes (--cache keeps it), removed by
+# `bedrock gc` with the entry. The marker records the tarball's size+mtime
+# and is written last, so a replaced tarball or a grab killed mid-extract
+# rebuilds instead of trusting a stale or half-written tree. Grabs only ever
+# copy out of the extraction (file: cp -p, tree: cp -a then prune the copy),
+# never mutate it.
+EXTRACTED="$CACHE_DIR/extracted"
+TARBALL_STAT="$(stat -c '%s %Y' "$TARBALL" 2>/dev/null || true)"
+if [ -d "$EXTRACTED" ] && [ -f "$CACHE_DIR/extracted.complete" ] \
+   && [ "$(cat "$CACHE_DIR/extracted.complete")" = "$TARBALL_STAT" ]; then
+  say "using cached extraction: $EXTRACTED"
+else
+  EXTRACT_STAGE="$(mktemp -d "$CACHE_DIR/.extract.XXXXXX")"
+  mkdir -p "$EXTRACT_STAGE/tree"
+  tar -xzf "$TARBALL" -C "$EXTRACT_STAGE/tree" \
+    || { rm -rf "$EXTRACT_STAGE"; die "could not extract $TARBALL"; }
+  rm -rf "$EXTRACTED" "$CACHE_DIR/extracted.complete"
+  mv "$EXTRACT_STAGE/tree" "$EXTRACTED" || { rm -rf "$EXTRACT_STAGE"; die "could not publish extraction of $TARBALL"; }
+  rm -rf "$EXTRACT_STAGE"
+  printf '%s\n' "$TARBALL_STAT" > "$CACHE_DIR/extracted.complete"
+fi
 
 # archive members live under a single root dir like "<repo>-<ref>/"
-ROOT="$(cd "$WORK/extract" && ls -A | head -n1)"
+ROOT="$(cd "$EXTRACTED" && ls -A | head -n1)"
 [ -n "$ROOT" ] || die "empty archive"
-SRC="$WORK/extract/$ROOT/$GRAB_FROM"
+SRC="$EXTRACTED/$ROOT/$GRAB_FROM"
 case "$GRAB_FROM" in
   /*) die "GRAB_FROM for github sources is archive-relative (no leading slash): $GRAB_FROM" ;;
 esac

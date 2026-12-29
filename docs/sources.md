@@ -60,7 +60,11 @@ pinned to the exact release and the sha256 published on its release page.
 - A GSI zip is unpacked and sparse-converted **once per source**, not once per
   grab: the extracted images (and, for erofs, the whole-image tree) stay in
   the source's cache entry (`cache/files/<sha256>/extracted/`, …) and every
-  grab of that source reads from them.
+  grab of that source reads from them. Each subtree dumped out of an image
+  likewise stays extracted in the entry (`…/dumps/`): a plan grabs the same
+  directories dozens of times, so they are read from the image once and
+  copied out per grab. The `github` grabber caches its extracted archive in
+  its entry the same way.
 - After a successful build bedrock **removes the GSIs it downloaded during that
   build** — extracted images included — unless you pass `--cache` (or
   `BEDROCK_KEEP_CACHE=1`). The removal happens only once the whole build is

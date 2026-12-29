@@ -111,7 +111,7 @@ This installs bedrock into `~/.local/bin` (or `$BEDROCK_HOME/bin`) and creates `
   Neither needs root or `/dev/fuse`; `fuse2fs`/`erofsfuse` are only needed if
   you opt into the mount backend
 - `mkfs.erofs` or `make_ext4fs` for writing images
-- ~4 GB free disk for the GSI cache (the downloaded zip plus its extracted images, held for the duration of a build)
+- ~4 GB free disk for the GSI cache (the downloaded zip plus its extracted images and the subtrees dumped from them, held for the duration of a build)
 
 ### On a device
 
@@ -529,7 +529,7 @@ A grabber must:
 4. **Write only into `$OUT`.** Never modify `$CACHE` or anything outside `$OUT`.
 5. **Exit nonzero on any failure.** bedrock aborts the build.
 
-The `gsi` grabber is the reference implementation. It downloads the GSI into `$CACHE` (keyed by sha256), unzips and converts a sparse image to raw if needed — once per source, with the extracted images kept in the cache entry and reused by every grab — and reads the requested path out of them, resolving `/system/...` against whichever layout the system.img uses: Google's GSI zips ship a **device-root** image (image root = device root `/`, compatibility symlinks beside the real tree under `system/`), older GSIs and third-party zips ship **system-as-root** (image root = /system). See [Which layout the system.img uses](docs/layout.md#which-layout-the-systemimg-uses). Two backends, and the default needs neither root nor `/dev/fuse`:
+The `gsi` grabber is the reference implementation. It downloads the GSI into `$CACHE` (keyed by sha256), unzips and converts a sparse image to raw if needed — once per source, with the extracted images kept in the cache entry and reused by every grab — and reads the requested path out of them, resolving `/system/...` against whichever layout the system.img uses; each path dumped out of an image is itself cached in the entry, so the dozens of grabs a plan makes of the same directories read the image once and copy out thereafter: Google's GSI zips ship a **device-root** image (image root = device root `/`, compatibility symlinks beside the real tree under `system/`), older GSIs and third-party zips ship **system-as-root** (image root = /system). See [Which layout the system.img uses](docs/layout.md#which-layout-the-systemimg-uses). Two backends, and the default needs neither root nor `/dev/fuse`:
 
 | Backend | How | Needs | Carries |
 | --- | --- | --- | --- |

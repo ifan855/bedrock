@@ -667,5 +667,53 @@ else
 fi
 bash "$BEDROCK" remove bedrock >/dev/null 2>&1 || true
 
+# --------------------------------------- 8. adb present but unusable
+# Regression: _image_sys_signature ran `adb shell cat <sys-signature>` and
+# let its exit status propagate. With adb installed but no device (or a
+# device running a non-bedrock image, which has no sys-signature to cat),
+# that pipeline failed under pipefail + set -e and silently killed the
+# build right after the grab phase: tree prepared, GMS note printed, no
+# image, no error. The signature probe is best-effort ("unknown" just
+# means "compose the image") and must never fail a build. This suite runs
+# without adb normally, which is how the bug survived it.
+echo "-- adb present but failing"
+mkdir -p "$WORK/fakeadb"
+cat > "$WORK/fakeadb/adb" <<'EOF'
+#!/usr/bin/env bash
+# adb exists but nothing answers: no device attached
+echo "error: no devices/emulators found" >&2
+exit 1
+EOF
+chmod 0755 "$WORK/fakeadb/adb"
+if PATH="$WORK/fakeadb:$PATH" build; then
+  pass "build succeeds when adb is installed but no device answers"
+else
+  fail "build died with a failing adb (silent exit after the grab phase?)"; show "$WORK/build.log"
+fi
+if [ -s "$WORK/out/system.img" ] && grep -q "no GMS provider selected" "$WORK/build.log"; then
+  pass "image written past the GMS note with a failing adb"
+else
+  fail "no image written with a failing adb"
+fi
+# device reachable, but running an image with no bedrock state to read
+cat > "$WORK/fakeadb/adb" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  get-state) echo device; exit 0 ;;
+  *) exit 1 ;;   # shell cat of sys-signature fails: not a bedrock image
+esac
+EOF
+chmod 0755 "$WORK/fakeadb/adb"
+if PATH="$WORK/fakeadb:$PATH" build; then
+  pass "build succeeds when a device answers but has no sys-signature"
+else
+  fail "build died when the device had no sys-signature"; show "$WORK/build.log"
+fi
+if [ -s "$WORK/out/system.img" ]; then
+  pass "image written when the device has no sys-signature"
+else
+  fail "no image written when the device has no sys-signature"
+fi
+
 echo
 if [ "$FAIL" = 0 ]; then echo "test/compose: ALL PASS"; else echo "test/compose: FAILURES"; exit 1; fi

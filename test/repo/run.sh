@@ -93,6 +93,28 @@ if "$B" doctor --json >/dev/null 2>&1; then :; fi
 "$B" plan --json 2>/dev/null | jq -e '[.packages[].name] | index("aosp-providers") != null and index("aosp-camera") != null and index("aosp-telephony") != null' >/dev/null \
   && pass "plan includes Tier 0 plumbing (via android) and aosp-apps (camera)" || fail "plan Tier 0/aosp-apps closure"
 
+echo "-- gc (and the upgrade/downgrade plan-rebuild loops)"
+# Regression: cmd_gc (and cmd_upgrade/cmd_downgrade) read each plan entry's
+# version with `jq --arg n "$rn" '.packages[$rn]...'`: $rn is not a jq
+# variable, so gc died with a jq compile error on any non-empty plan, and
+# gc also died on `ls` of the staging glob when no build existed yet.
+REF_SHA="$(jq -r '.["gsi:18"].sha256 // ""' "$TMPHOME/repos/local/sources.json")"
+mkdir -p "$TMPHOME/cache/files/$REF_SHA" \
+         "$TMPHOME/cache/files/deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef" \
+         "$TMPHOME/cache/files/unpinned-unused"
+if "$B" gc >"$TMPHOME/gc.log" 2>&1; then pass "gc exits 0 on a non-empty plan (no builds yet)"; else fail "gc failed"; sed 's/^/    /' "$TMPHOME/gc.log"; fi
+if grep -q "gc: removed 1 cache entr" "$TMPHOME/gc.log" && grep -q "gc: removed 0 old staging" "$TMPHOME/gc.log"; then
+  pass "gc reports what it removed"
+else
+  fail "gc output unexpected: $(tr '\n' ' ' < "$TMPHOME/gc.log")"
+fi
+if [ -d "$TMPHOME/cache/files/$REF_SHA" ]; then pass "gc keeps the cache entry the plan references"; else fail "gc removed the referenced source cache entry"; fi
+if [ ! -e "$TMPHOME/cache/files/deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef" ]; then pass "gc removes unreferenced cache entries"; else fail "gc kept an unreferenced cache entry"; fi
+if [ -d "$TMPHOME/cache/files/unpinned-unused" ]; then pass "gc keeps unpinned-* entries (cannot tell what they are)"; else fail "gc removed an unpinned-* entry"; fi
+if "$B" upgrade >"$TMPHOME/up.log" 2>&1; then pass "upgrade runs its plan-rebuild loop without a jq error"; else fail "upgrade failed"; sed 's/^/    /' "$TMPHOME/up.log"; fi
+if "$B" downgrade android@18 >"$TMPHOME/down.log" 2>&1; then pass "downgrade runs its plan-rebuild loop without a jq error"; else fail "downgrade failed"; sed 's/^/    /' "$TMPHOME/down.log"; fi
+if "$B" plan --json 2>/dev/null | jq -e '.packages | length >= 7' >/dev/null; then pass "plan still resolves after gc/upgrade/downgrade"; else fail "plan broken after gc/upgrade/downgrade"; fi
+
 rm -rf "$TMPHOME"
 echo
 if [ "$FAIL" = 0 ]; then echo "test/repo: ALL PASS"; else echo "test/repo: FAILURES"; exit 1; fi

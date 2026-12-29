@@ -101,6 +101,8 @@ run(){ # one command, prints what the real debugfs would print
       # -L: the real rdump happily dumps a (dangling) symlink; the device-root
       # layout test below depends on the stub reproducing exactly that
       [ -e "$model/$rel" ] || [ -L "$model/$rel" ] || { echo "rdump: File not found" >&2; return 1; }
+      # the dump-cache test counts rdumps per path in $STUB_LOG (if set)
+      if [ -n "${STUB_LOG:-}" ]; then printf 'rdump %s\n' "$rel" >> "$STUB_LOG"; fi
       mkdir -p "$dst"
       if [ "$rel" = "." ]; then cp -a "$model/." "$dst/"; rm -f "$dst/.meta" "$dst/.caps"
       else cp -a "$model/$rel" "$dst/"; fi
@@ -386,6 +388,93 @@ else
   else
     fail "unhelpful error"; show "$WORK/notool.log"
   fi
+fi
+
+echo "-- dumped subtrees are cached in the source entry, not re-extracted per grab"
+# Regression: bedrock runs this grabber once per grab and a real plan dumps
+# the same subtree dozens of times (26x /system/priv-app in a full plan).
+# Each dump used to go to per-grab scratch that the exit trap deleted, so
+# the image was re-read every time. The dumped object now stays in the
+# source's cache entry for the whole build (and until bedrock drops the
+# entry afterwards / --cache keeps it), and later grabs copy out of it.
+RDUMP_LOG="$WORK/rdumps.log"; : > "$RDUMP_LOG"
+if grab /system/etc /system/etc tree GRAB_INCLUDE='build.prop' \
+   CACHE="$WORK/cache-dump" STUB_LOG="$RDUMP_LOG" \
+   && [ -f "$WORK/out/system/etc/build.prop" ] && [ ! -e "$WORK/out/system/etc/extra.conf" ] \
+   && [ "$(grep -cx 'rdump etc' "$RDUMP_LOG")" = 1 ]; then
+  pass "first grab dumps etc from the image once (include filter applied)"
+else
+  fail "first filtered grab"; show "$WORK/grab.log"
+fi
+if grab /system/etc /other/etc tree \
+   CACHE="$WORK/cache-dump" STUB_LOG="$RDUMP_LOG" \
+   && grep -q "using cached extraction" "$WORK/grab.log" \
+   && [ -f "$WORK/out/other/etc/build.prop" ] && [ -f "$WORK/out/other/etc/extra.conf" ] \
+   && [ "$(grep -cx 'rdump etc' "$RDUMP_LOG")" = 1 ]; then
+  pass "second grab copies the cached dump (no re-read) and the cache was not polluted by the first grab's filter"
+else
+  fail "cached dump reuse / filter pollution"; show "$WORK/grab.log"
+fi
+if grab /system/etc/build.prop /system/etc/g0-build.prop file \
+   CACHE="$WORK/cache-dump" STUB_LOG="$RDUMP_LOG" \
+   && [ -f "$WORK/out/system/etc/g0-build.prop" ] \
+   && grab /system/etc/build.prop /system/etc/g1-build.prop file \
+        CACHE="$WORK/cache-dump" STUB_LOG="$RDUMP_LOG" \
+   && grep -q "using cached extraction" "$WORK/grab.log" \
+   && [ -f "$WORK/out/system/etc/g1-build.prop" ] \
+   && [ "$(grep -cx 'rdump etc/build.prop' "$RDUMP_LOG")" = 1 ]; then
+  pass "single-file grabs are cached the same way (dumped once, copied out per grab)"
+else
+  fail "cached file grab"; show "$WORK/grab.log"
+fi
+if [ -d "$WORK/cache-dump/files/$IMG_SHA/dumps" ] && [ -n "$(ls "$WORK/cache-dump/files/$IMG_SHA/dumps/"*.complete 2>/dev/null)" ]; then
+  pass "cached dumps live in the source entry (whole-build lifetime, dropped with it)"
+else
+  fail "dump cache not in the source entry: $(ls -R "$WORK/cache-dump/files" 2>/dev/null | head -n 20 | tr '\n' ' ')"
+fi
+
+echo "-- github grabber: archive extracted once into the source entry"
+# Same repetition, smaller scale: the tarball was downloaded once but the
+# whole archive was re-extracted per grab (bedrock + bedrock-flasher both
+# grab the same archive). Stub curl serves a fixture tarball offline.
+if command -v tar >/dev/null 2>&1; then
+  mkdir -p "$WORK/ghsrc/repo-main/scripts" "$WORK/gh-stub"
+  printf 'fixture-bedrock-binary\n' > "$WORK/ghsrc/repo-main/scripts/bedrock.sh"
+  printf 'fixture-flasher\n' > "$WORK/ghsrc/repo-main/scripts/bedrock-flash.sh"
+  tar -czf "$WORK/gh.tar.gz" -C "$WORK/ghsrc" repo-main
+  GH_SHA="$(sha256sum "$WORK/gh.tar.gz" | awk '{print $1}')"
+  cat > "$WORK/gh-stub/curl" <<'EOF'
+#!/usr/bin/env bash
+out=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac; done
+[ -n "$out" ] && cp "$GH_FIXTURE" "$out"
+EOF
+  chmod 0755 "$WORK/gh-stub/curl"
+  ghgrab(){ # FROM TO MODE
+    rm -rf "$WORK/ghout"; mkdir -p "$WORK/ghout"
+    env GH_FIXTURE="$WORK/gh.tar.gz" PATH="$WORK/gh-stub:$PATH" \
+      SOURCE_KIND=github SOURCE_URL="https://github.com/example/repo" SOURCE_SHA256="$GH_SHA" \
+      CACHE="$WORK/cache-gh" OUT="$WORK/ghout" ANDROID_VERSION=18 \
+      GRAB_ARGS='{"ref":"main"}' GRAB_FROM="$1" GRAB_TO="$2" GRAB_MODE="$3" \
+      bash "$ROOT/grabbers/github.sh" >"$WORK/gh.log" 2>&1
+  }
+  if ghgrab scripts/bedrock.sh /system/bin/bedrock file \
+     && [ "$(cat "$WORK/ghout/system/bin/bedrock" 2>/dev/null)" = "fixture-bedrock-binary" ]; then
+    pass "github grabber fetched and extracted the fixture archive"
+  else
+    fail "github grab failed"; show "$WORK/gh.log"
+  fi
+  if ghgrab scripts/bedrock-flash.sh /system/bin/bedrock-flash file \
+     && grep -q "using cached extraction" "$WORK/gh.log" \
+     && [ "$(cat "$WORK/ghout/system/bin/bedrock-flash" 2>/dev/null)" = "fixture-flasher" ] \
+     && [ -f "$WORK/cache-gh/files/$GH_SHA/extracted.complete" ] \
+     && [ -f "$WORK/cache-gh/files/$GH_SHA/extracted/repo-main/scripts/bedrock.sh" ]; then
+    pass "second github grab reuses the cached extraction, still in the entry after the grab"
+  else
+    fail "github extraction cache not reused"; show "$WORK/gh.log"
+  fi
+else
+  echo "  note: tar not available; github cache test skipped"
 fi
 
 # ============================================================== 2. real tools
