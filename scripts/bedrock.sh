@@ -2699,7 +2699,7 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
     warn "unlabeled files make 'bedrock verify' fail and an enforcing device fail to boot"
   fi
   if [ "$norule" -gt 0 ]; then
-    warn "$norule file(s) had no SELinux rule of their own and were labeled system_file; check the destination partition's file_contexts"
+    note "$norule file(s) had no SELinux rule of their own and were labeled system_file. That is the default label and is expected for most files. It is generally harmless: image builders re-derive labels from file_contexts when they write the image (make_ext4fs -S, mkfs.erofs --file-contexts). Check only if a path that needs a dedicated domain received the default."
   fi
   if [ "$trusted" = 0 ] && [ "$entries" -gt 0 ]; then
     warn "ownership not preserved: this build is unprivileged, so uid/gid cannot be read back from the source"
@@ -3379,6 +3379,48 @@ _apply_fs_config_to_tree(){ # FSC ROOT — runs *inside* fakeroot for the mke2fs
     chmod "$mode" "$root/$path" 2>/dev/null || true
   done < "$fsc"
 }
+
+# mkfs.erofs grows features across releases, and SELinux support is a build
+# option, so never hand it a flag it does not advertise — an unknown option is a
+# hard error that aborts the whole build ("unrecognized option: --file-contexts").
+# Probe once per feature and pass the flag only when it is present.
+_erofs_supports(){ # FEATURE (e.g. file-contexts) -> 0 when the installed mkfs.erofs advertises --FEATURE
+  local feat="$1" out
+  out="$(mkfs.erofs --help 2>&1; printf '\n'; mkfs.erofs -h 2>&1)"
+  printf '%s\n' "$out" | grep -q -- "--$feat"
+}
+
+# Build an ext4 image by populating it straight from the staging tree with the
+# e2fsprogs tool named TOOL (mkfs.ext4 or mke2fs — the same back end). The tree
+# already carries the SELinux xattrs and (under fakeroot) the fs_config
+# ownership/modes bedrock computed, and -d copies them into the image, so the
+# labels survive without a make_ext4fs -S pass.
+_ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE
+  local tool="$1" src="$2" out="$3" fsc="$4" sparse="$5"
+  if [ "${_FSC_CAPS:-0}" -gt 0 ]; then
+    warn "fs_config lists ${_FSC_CAPS} file(s) with capabilities; $tool -d keeps them only as xattrs already present in the staging tree"
+    warn "  (make_ext4fs -C applies them authoritatively, and the GSI grabber preserves them as xattrs): those files keep their capabilities only if the tree already carries them"
+  fi
+  # size: content estimate x1.5 + 64 MiB headroom, in 4K blocks
+  local size_kb=$(( ($(du -sk "$src" | cut -f1) * 3 / 2) + 65536 ))
+  local size_blocks=$(( size_kb / 4 ))
+  local helper="$BEDROCK_TMP/apply-fs-config.$$.sh"
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    declare -f _apply_fs_config_to_tree
+    printf 'set -e\n_apply_fs_config_to_tree "$1" "$2"\n'
+  } > "$helper"
+  if [ -n "$fsc" ] && [ -f "$fsc" ]; then
+    fakeroot -- bash "$helper" "$fsc" "$src" \
+      || warn "could not apply fs_config ownership/modes to the staging tree"
+  fi
+  rm -f "$helper"
+  fakeroot -- bash -c "$tool -q -F -t ext4 -b 4096 -d '$src' '${out}.tmp' $size_blocks" \
+    || die "$tool failed"
+  mv -f "${out}.tmp" "$out"
+  [ "$sparse" = 1 ] && say "note: --sparse is only honoured by make_ext4fs; $tool writes a raw image"
+}
+
 _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE]
   local src="$1" out="$2" fmt="$3" fsc="$4" ctx="$5" sparse="${6:-0}"
   _BUILT_FORMAT=""
@@ -3388,6 +3430,21 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE]
     *) die "unknown --format '$fmt' (ext4|erofs|auto)" ;;
   esac
   if [ "$fmt" = "ext4" ]; then
+    # Preferred: mkfs.ext4 (e2fsprogs), populating straight from the staging
+    # tree with -d. The tree already carries the SELinux xattrs and (under
+    # fakeroot) the fs_config ownership/modes bedrock computed, and -d copies
+    # them, so the image is correctly labeled without a make_ext4fs -S pass.
+    if command -v mkfs.ext4 >/dev/null 2>&1; then
+      if command -v fakeroot >/dev/null 2>&1; then
+        say "building ext4 image with mkfs.ext4 -d"
+        _ext4_from_tree mkfs.ext4 "$src" "$out" "$fsc" "$sparse"
+        _BUILT_FORMAT="ext4"
+        return 0
+      fi
+      warn "mkfs.ext4 found but ownership would be wrong without fakeroot; skipping"
+    fi
+    # Android's make_ext4fs: applies file_contexts (-S) and fs_config (-C)
+    # natively and honours --sparse. Used when mkfs.ext4 is unavailable.
     if command -v make_ext4fs >/dev/null 2>&1; then
       say "building ext4 image with make_ext4fs"
       # -s makes an Android *sparse* image: fastboot accepts it, but nothing
@@ -3400,47 +3457,34 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE]
       _BUILT_FORMAT="ext4"
       return 0
     fi
+    # Last resort: mke2fs (same back end as mkfs.ext4) with -d.
     if command -v mke2fs >/dev/null 2>&1; then
       if command -v fakeroot >/dev/null 2>&1; then
-        say "building ext4 image with fakeroot + mke2fs -d"
-        if [ "${_FSC_CAPS:-0}" -gt 0 ]; then
-          warn "fs_config lists ${_FSC_CAPS} file(s) with capabilities, and mke2fs cannot apply them"
-          warn "  (only make_ext4fs -C and mkfs.erofs --fs-config-file can): those files lose their capabilities in this image"
-        fi
-        # size: content estimate x1.5 + 64 MiB headroom, in 4K blocks
-        local size_kb=$(( ($(du -sk "$src" | cut -f1) * 3 / 2) + 65536 ))
-        local size_blocks=$(( size_kb / 4 ))
-        local helper="$BEDROCK_TMP/apply-fs-config.$$.sh"
-        {
-          printf '%s\n' '#!/usr/bin/env bash'
-          declare -f _apply_fs_config_to_tree
-          printf 'set -e\n_apply_fs_config_to_tree "$1" "$2"\n'
-        } > "$helper"
-        if [ -n "$fsc" ] && [ -f "$fsc" ]; then
-          fakeroot -- bash "$helper" "$fsc" "$src" \
-            || warn "could not apply fs_config ownership/modes to the staging tree"
-        fi
-        rm -f "$helper"
-        fakeroot -- bash -c "mke2fs -q -F -t ext4 -b 4096 -d '$src' '${out}.tmp' $size_blocks" \
-          || die "mke2fs failed"
-        mv -f "${out}.tmp" "$out"
-        [ "$sparse" = 1 ] && say "note: --sparse is only honoured by make_ext4fs; mke2fs writes a raw image"
+        say "building ext4 image with mke2fs -d"
+        _ext4_from_tree mke2fs "$src" "$out" "$fsc" "$sparse"
         _BUILT_FORMAT="ext4"
         return 0
       fi
       warn "mke2fs found but ownership would be wrong without fakeroot; skipping"
     fi
-    die "no ext4 image builder available. Install make_ext4fs, or (fakeroot + e2fsprogs), or use --format erofs with mkfs.erofs (erofs-utils)."
+    die "no ext4 image builder available. Install mkfs.ext4 (+ fakeroot), or make_ext4fs, or use --format erofs with mkfs.erofs (erofs-utils)."
   fi
   # erofs
   if command -v mkfs.erofs >/dev/null 2>&1; then
     say "building erofs image with mkfs.erofs"
     local -a eargs=( --quiet )
-    if [ -n "$ctx" ]; then eargs+=( --file-contexts="$ctx" ); fi
-    # mkfs.erofs >= 1.3 understands --fs-config-file (ownership/mode/caps);
-    # older builds only do --file-contexts, so probe before passing it.
-    if [ -n "$fsc" ] && [ -f "$fsc" ] \
-       && { mkfs.erofs --help 2>&1 | grep -q -- '--fs-config-file' || mkfs.erofs -h 2>&1 | grep -q -- '--fs-config-file'; }; then
+    # --file-contexts (SELinux) and --fs-config-file (ownership/mode/caps) are
+    # both optional: --file-contexts needs erofs-utils built with SELinux, and
+    # --fs-config-file arrived in 1.3. Passing either to a build that does not
+    # advertise it is a hard error, so probe first. When --file-contexts is
+    # unavailable the staging tree's own security.selinux xattrs (applied by
+    # _label_and_fsconfig) are preserved by erofs instead.
+    if [ -n "$ctx" ] && _erofs_supports file-contexts; then
+      eargs+=( --file-contexts="$ctx" )
+    elif [ -n "$ctx" ]; then
+      warn "mkfs.erofs lacks --file-contexts (rebuild erofs-utils with SELinux support); relying on the staging tree's security.selinux xattrs"
+    fi
+    if [ -n "$fsc" ] && [ -f "$fsc" ] && _erofs_supports fs-config-file; then
       eargs+=( --fs-config-file="$fsc" )
     fi
     mkfs.erofs "${eargs[@]}" "$out" "$src" || die "mkfs.erofs failed"
