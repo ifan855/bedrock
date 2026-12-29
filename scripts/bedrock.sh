@@ -1343,7 +1343,7 @@ cmd_upgrade(){
   local roots=() rn rv
   while IFS= read -r rn; do
     [ -n "$rn" ] || continue
-    rv="$(jq -r --arg n "$rn" '.packages[$rn].version // ""' <<< "$world_json")"
+    rv="$(jq -r --arg n "$rn" '.packages[$n].version // ""' <<< "$world_json")"
     roots+=("$rn@$rv")
   done < <(jq -r '.packages | to_entries[] | select(.value.explicit != false) | .key' <<< "$world_json")
   R_EXPLICIT=()
@@ -1369,7 +1369,7 @@ cmd_downgrade(){
   local roots=() rn rv
   while IFS= read -r rn; do
     [ -n "$rn" ] || continue
-    rv="$(jq -r --arg n "$rn" '.packages[$rn].version // ""' <<< "$world_json")"
+    rv="$(jq -r --arg n "$rn" '.packages[$n].version // ""' <<< "$world_json")"
     roots+=("$rn@$rv")
   done < <(jq -r '.packages | to_entries[] | select(.value.explicit != false) | .key' <<< "$world_json")
   R_EXPLICIT=()
@@ -1682,10 +1682,10 @@ _host_framework(){ # prints host android version or ""
   local root="$1"
   [ -n "$root" ] || return 0
   if [ "$root" = "/" ] && [ "$_on_device" = 1 ]; then
-    getprop ro.build.version.release 2>/dev/null | tr -d '\r'
+    getprop ro.build.version.release 2>/dev/null | tr -d '\r' || true
     return 0
   fi
-  sed -n 's/^ro.build.version.release=//p' "$root/system/build.prop" 2>/dev/null | head -n1 | tr -d '\r'
+  sed -n 's/^ro.build.version.release=//p' "$root/system/build.prop" 2>/dev/null | head -n1 | tr -d '\r' || true
 }
 
 # resolve a "running system" path against the host root (same candidates the
@@ -1937,14 +1937,22 @@ _plan_sys_signature(){ # PLAN.JSON -> sha256 over the system-side packages
 }
 
 _image_sys_signature(){ # -> the running image's system signature, or ""
+  # Best effort only: "unknown" (empty) simply means "compose the image", so
+  # this must never fail. No adb, no device, a device running a non-bedrock
+  # image (no sys-signature file to cat), or an adb error are all ordinary.
+  # The adb pipeline in particular must not propagate its exit status: under
+  # pipefail + set -e an unguarded failure here silently killed cmd_build
+  # right after the grab phase (prepared tree, no image, no error), because
+  # the caller's assignment takes the pipeline's status.
   local sigfile="/system/etc/bedrock/sys-signature"
   if [ "$_on_device" = 1 ]; then
     [ -f "$sigfile" ] || return 0
-    cat "$sigfile"
+    cat "$sigfile" 2>/dev/null || true
   else
     command -v adb >/dev/null 2>&1 || return 0
-    adb shell cat "$sigfile" 2>/dev/null | tr -d '\r'
+    adb shell cat "$sigfile" 2>/dev/null | tr -d '\r' || true
   fi
+  return 0
 }
 
 _live_install_apps(){ # MANIFEST.JSONL -> prints the installed rows as a JSON array
@@ -2673,7 +2681,10 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
       imgpath="/system/$rel"
       label=""
       if [ -n "$ctxfile" ]; then
-        label="$(matchpathcon -n -f "$ctxfile" "$imgpath" 2>/dev/null | awk '{print $2}')"
+        # no rule is an expected outcome (handled below: count it and use
+        # the default label), so a failed lookup must yield "" here rather
+        # than fail the whole build under pipefail + set -e
+        label="$(matchpathcon -n -f "$ctxfile" "$imgpath" 2>/dev/null | awk '{print $2}' || true)"
         [ -n "$label" ] || norule=$((norule + 1))
       else
         norule=$((norule + 1))
@@ -2912,7 +2923,7 @@ _build_props(){ # TREE -> newline list of build.prop files in the image
 }
 
 _prop_get(){ # FILE KEY -> last value, or ""
-  sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n1
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n1 || true
 }
 
 _prop_get_any(){ # KEY FILES... -> last value across the files, or ""
@@ -3837,7 +3848,7 @@ cmd_gc(){
   local referenced="" rn rv roots=()
   while IFS= read -r rn; do
     [ -n "$rn" ] || continue
-    rv="$(jq -r --arg n "$rn" '.packages[$rn].version // ""' "$BEDROCK_WORLD")"
+    rv="$(jq -r --arg n "$rn" '.packages[$n].version // ""' "$BEDROCK_WORLD")"
     roots+=("$rn@$rv")
   done < <(world_explicit_names)
   if [ ${#roots[@]} -gt 0 ]; then
@@ -3881,7 +3892,9 @@ cmd_gc(){
   [ "$swept" = 0 ] || say "gc: swept legacy/stale extracted-image scratch"
   # staging: keep the newest 3 builds
   local builds
-  builds="$(ls -1d "$BEDROCK_STAGING"/build-* 2>/dev/null | sort | head -n -3)"
+  # no builds yet: the unmatched glob makes ls fail, which must mean
+  # "nothing to remove", not a failed gc (pipefail + set -e)
+  builds="$(ls -1d "$BEDROCK_STAGING"/build-* 2>/dev/null | sort | head -n -3 || true)"
   local b n=0
   for b in $builds; do rm -rf "$b"; n=$((n + 1)); done
   say "gc: removed $n old staging build(s) (kept newest 3)"

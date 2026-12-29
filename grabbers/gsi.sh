@@ -22,8 +22,11 @@
 # against the "running system" view of the GSI. The unpacked, converted images
 # are cached in the source's cache entry and reused by every grab of that
 # source — a build runs this grabber once per grab, but the zip is unpacked
-# and sparse-converted only once (see section 3); the entry, extracted images
-# included, is dropped by bedrock only after the whole build finishes. GSIs
+# and sparse-converted only once (see section 3), and each subtree dumped out
+# of an image is cached in the entry too, so a plan that grabs /system/app
+# dozens of times reads it from the image once (see the dumped-subtree cache
+# at fs_dump) — the entry, extracted images included, is dropped by bedrock
+# only after the whole build finishes. GSIs
 # ship system.img in one of two layouts (see the resolution rules at section 5):
 #   /system/...            -> the system tree, wherever the image puts it
 #   /system/system_ext/... -> system_ext content (flattened in system.img or in system_ext.img)
@@ -608,11 +611,26 @@ fs_isdir(){ # BASE PATH -> 0 if PATH is a real directory in image BASE
   esac
 }
 
-fs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
-  local base="$1" p="${2#/}" dest="$3"
-  [ -n "$p" ] || p="."
-  mkdir -p "$dest"
-  case "${IBACKEND[$base]}" in
+# ---- dumped-subtree cache
+# bedrock runs this grabber once per grab, and a plan dumps the same subtree
+# dozens of times (in a full aosp-apps + google plan: /system/priv-app 26x,
+# /system/system_ext/priv-app 28x, /system/app 25x — each dump extracted into
+# per-grab scratch, pruned to one package's files, copied out, and deleted by
+# the exit trap). So the dumped object itself is cached in this source's
+# entry ($CACHE_DIR/dumps/<key>): the image is read once per distinct
+# (backend, image, path), later grabs copy out of the cache, and the copy —
+# never the cached object — is what section 7 prunes or moves, so
+# include/exclude filters cannot pollute what later grabs reuse. Living in
+# the entry ties the cache's life to the source's: it survives the whole
+# build, bedrock drops it with a newly downloaded entry when the build
+# finishes (--cache keeps it for the next build), and `bedrock gc` removes
+# it with the entry. The key carries the raw image's size+mtime, so a
+# rebuilt extracted/ (new archive, damaged raw image) can never serve dumps
+# of the old bytes. erofs/extract needs none of this: _erofs_dump already
+# copies out of the whole-image tree cached in the entry.
+_fs_dump_direct(){ # BASE PATH DESTDIR MODE -> prints the landed path, uncached
+  local base="$1" p="$2" dest="$3" mode="$4"
+  case "$mode" in
     mount)
       mount_image "$base" || return 1
       ( cd "${MOUNTED[$base]}" && tar --xattrs --xattrs-include='*' -cf - -- "$p" ) \
@@ -623,9 +641,62 @@ fs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
       # report where it really landed, not where a basename would put it
       if [ "$p" = "." ]; then printf '%s' "$dest"
       else printf '%s' "$dest/$p"; fi ;;
+    extract)
+      # an image-root grab (".") is rdump's "/" form: contents land in dest
+      if [ "$p" = "." ]; then p="/"; fi
+      _ext4_dump "${RAWFILE[$base]}" "$p" "$dest" ;;
+  esac
+}
+_dump_cache_out(){ # CACHED_OBJECT PATH DESTDIR MODE -> prints the landed path
+  local obj="$1" p="$2" dest="$3" mode="$4" target
+  mkdir -p "$dest"
+  case "$mode" in
+    mount)
+      if [ "$p" = "." ]; then cp -a "$obj/." "$dest/"; printf '%s' "$dest"; return 0; fi
+      target="$dest/$p" ;;
+    *) # extract: rdump shape, dest/<basename> (contents in dest for the root)
+      if [ "$p" = "." ] || [ "$p" = "/" ]; then cp -a "$obj/." "$dest/"; printf '%s' "$dest"; return 0; fi
+      target="$dest/$(basename "$p")" ;;
+  esac
+  mkdir -p "$(dirname "$target")"
+  rm -rf "$target"; cp -a "$obj" "$target"; printf '%s' "$target"
+}
+_fs_dump_cached(){ # BASE PATH DESTDIR MODE -> prints the landed path
+  local base="$1" p="$2" dest="$3" mode="$4"
+  local raw="${RAWFILE[$base]}" dumpsdir="$CACHE_DIR/dumps" key obj stage landed
+  mkdir -p "$dumpsdir"
+  key="$(printf '%s|%s|%s|%s|%s|%s' "$mode" "${KIND[$base]}" "$base" "$p" \
+          "$(_local_stat "$raw")" "$CACHE_KEY" | sha256sum | awk '{print $1}')"
+  obj="$dumpsdir/$key"
+  if [ -f "$obj.complete" ] && { [ -e "$obj" ] || [ -L "$obj" ]; }; then
+    say "using cached extraction: $base.img:$p"
+    _dump_cache_out "$obj" "$p" "$dest" "$mode"
+    return 0
+  fi
+  # Dump into per-grab scratch (the exit trap removes $WORK, staging
+  # included, if this grab dies) and publish by rename, marker last: a grab
+  # killed mid-dump never leaves a half-populated object the next grab
+  # would trust.
+  stage="$(mktemp -d "$WORK/dump-stage.XXXXXX")"
+  landed="$(_fs_dump_direct "$base" "$p" "$stage" "$mode")" \
+    || { rm -rf "$stage"; return 1; }
+  if [ ! -e "$landed" ] && [ ! -L "$landed" ]; then rm -rf "$stage"; return 1; fi
+  rm -rf "$obj" "$obj.complete"
+  mv -f "$landed" "$obj" || { rm -rf "$stage"; return 1; }
+  : > "$obj.complete"
+  rm -rf "$stage"
+  _dump_cache_out "$obj" "$p" "$dest" "$mode"
+}
+
+fs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
+  local base="$1" p="${2#/}" dest="$3"
+  [ -n "$p" ] || p="."
+  mkdir -p "$dest"
+  case "${IBACKEND[$base]}" in
+    mount) _fs_dump_cached "$base" "$p" "$dest" mount ;;
     *)
       case "${KIND[$base]}" in
-        ext4)  _ext4_dump "${RAWFILE[$base]}" "$p" "$dest" ;;
+        ext4)  _fs_dump_cached "$base" "$p" "$dest" extract ;;
         erofs) _erofs_dump "$base" "$p" "$dest" ;;
         *) return 1 ;;
       esac ;;
