@@ -681,7 +681,7 @@ bedrock build -o system.img
 
 Before composing anything, `build` applies the live-update rule: /data apps are installed straight onto the device when one is reachable — an app-only plan or an unchanged system side means **no system.img is prepared at all**; a mixed plan live-installs first and then composes. See [Install modes](#install-modes).
 
-The image is written in the format the target device expects — sparse ext4 or erofs — based on the device's system partition. On a PC with no device attached, build uses the format of the source GSI unless `--format` is given. `--sparse` asks for an Android sparse ext4 image (fastboot-friendly, but nothing that mounts the file — `verify`, `diff` — can read it back; the default is raw). `--allow-unpinned` builds against sources with an empty `sha256`, which is otherwise refused.
+The image is written in the format the target device expects — sparse ext4 or erofs — based on the device's system partition. On a PC with no device attached, build uses the format of the source GSI unless `--format` is given. `--sparse` asks for an Android sparse ext4 image (fastboot-friendly, but nothing that mounts the file — `verify`, `diff` — can read it back; the default is raw). `--allow-unpinned` builds against sources with an empty `sha256`, which is otherwise refused. `--format erofs` needs a device kernel with EROFS support (most Treble-era 4.14 kernels lack it) — a kernel that cannot mount erofs bootloops no matter what the image contains, so `build` notes it and `doctor` reports it; ext4 has no such requirement.
 
 Build says what it could not do instead of shipping a silent hole: a grab marked optional that matched nothing is skipped, and a package whose grabs *all* matched nothing is reported as `contributed no files`.
 
@@ -823,10 +823,15 @@ A GSI's policy is *files*, not just inode attributes: `/system/etc/selinux/` hol
 
 Labels are then re-derived rather than trusted: `build` hands the image's own merged `file_contexts` to the image builder (`make_ext4fs -S`, `mkfs.erofs --file-contexts`), and after mkfs relabels every inode of the built ext4 image with `debugfs ea_set` — from the labels the grabber read out of the source image's own inodes first, then from the packaged policy, then the `system_file` default. So the answer to "the extractor dropped `security.selinux`, is the image unlabeled?" is no: an unprivileged build still produces a fully labeled, bootable image.
 
+The same three-level priority feeds the erofs build, which needs it more: `mkfs.erofs --file-contexts` labels by *rule matching only* — it discards whatever `security.selinux` the staging tree carries, and a path no rule matches lands with no label at all (`unlabeled_t` on an enforcing device; a GSI's shipped `plat_file_contexts` does not cover everything its build actually labeled — `/dsp`, `/firmware`, `/persist` on Google's own GSIs). So for erofs, `build` also appends an exact, regex-escaped per-path entry for every inode to the contexts file it hands the mkfs — source-declared label first, the image's own rules second, `system_file` last. The erofs image comes out labeled exactly like the ext4 one; ext4 gets the same entries for free from the `debugfs ea_set` pass.
+
+Ownership travels the same road for both formats: fs_config is applied to the tree under one `fakeroot` session with the mkfs itself (`mkfs.erofs` when the installed build does not advertise `--fs-config-file` — most distro builds do not — `mkfs.ext4`/`mke2fs` always), so an erofs image keeps the GSI's `root:shell` and `root:root` instead of landing owned by the build user.
+
 Two honest limits, all reported rather than glossed over:
 
 - **a path the packaged policy does not match and the grabber did not label keeps the `system_file` default** — the mount backend would have copied whatever the source inode had. A GSI whose labels disagree with its own `plat_file_contexts` is a broken GSI, but read it with `--gsi-backend mount` if you need the bytes as they are;
-- **erofs images rely on `mkfs.erofs --file-contexts`** for labeling (debugfs cannot write erofs); an erofs-utils built without SELinux support produces an unlabeled image and `build` says so.
+- **erofs images need an erofs-capable device kernel** (most Treble-era 4.14 kernels lack it; `build` and `doctor` both say so). That is a device-side requirement no image content can fix: a kernel that cannot mount erofs bootloops with a perfectly labeled image. Use `--format ext4` for such devices;
+- **an erofs-utils built without SELinux support** cannot take `--file-contexts`; the build then relies on the staging tree's own labels, which an unprivileged host cannot set — `build` warns, and `verify` will refuse the image rather than pass an unlabeled one silently.
 
 ### Ownership
 

@@ -84,10 +84,31 @@ ln -s /system/bin/init "$FS/init"
 printf 'drop-in stub\n' > "$WORK/drop-in.conf"
 DROP_SHA="$(sha256sum "$WORK/drop-in.conf" | awk '{print $1}')"
 
-LABEL="u:object_r:system_file:s0"
+LABEL="u:object_r:init_exec:s0"
 setfattr -n security.selinux -v "$LABEL" "$FS/system/bin/init" 2>/dev/null || true
 
-mke2fs -q -F -t ext4 -b 4096 -d "$FS" "$WORK/system.img" 16384   # 64 MiB
+# the GSI's own file_contexts: rules for exactly two paths — deliberately no
+# `/` root rule and no broad catchalls. The erofs build below must still label
+# the root, the /init symlink and the bedrock-added files (none of which any
+# rule covers): mkfs.erofs labels by rule matching only and leaves unmatched
+# paths unlabeled, so bedrock appends exact per-path entries on top.
+mkdir -p "$FS/system/etc/selinux"
+cat > "$FS/system/etc/selinux/plat_file_contexts" <<'EOF'
+/system/bin/init      u:object_r:init_exec:s0
+/system/bin/sh        u:object_r:shell_exec:s0
+EOF
+
+# /system/bin/sh ships root:shell (0:2000) in a real image — bake that
+# ownership into the fixture (under fakeroot, in the same session as the
+# mke2fs that reads it) so the erofs build's fs_config application is checked
+# against an owner other than the build user's own uid. Without fakeroot the
+# fixture keeps the build user's own ownership (and the erofs section below,
+# which needs fakeroot, skips).
+if command -v fakeroot >/dev/null 2>&1; then
+  fakeroot -- sh -c "chown -h 0:2000 '$FS/system/bin/sh' 2>/dev/null || true; mke2fs -q -F -t ext4 -b 4096 -d '$FS' '$WORK/system.img' 16384"   # 64 MiB
+else
+  mke2fs -q -F -t ext4 -b 4096 -d "$FS" "$WORK/system.img" 16384   # 64 MiB
+fi
 # a GSI zip also carries vbmeta.img, which is not a filesystem: the grabber must
 # skip it instead of failing the whole build
 printf 'not-a-filesystem' > "$WORK/vbmeta.img"
@@ -481,6 +502,21 @@ else
   fail "cannot inspect the built image (need fuse2fs or debugfs)"
 fi
 
+echo "-- ext4 image labels (matchpathcon fallback)"
+# The label fallback used to read field 2 of matchpathcon -n's ONE-field output
+# — "" for every lookup — so every path fell to the system_file default with no
+# warning. init must carry the label its rule (or the source image) gives it,
+# not the default. debugfs reads the attribute unprivileged.
+if command -v debugfs >/dev/null 2>&1; then
+  got="$(debugfs -R 'ea_get /system/bin/init security.selinux' "$IMG" 2>/dev/null \
+        | sed -n 's/.*= *"//;s/"$//p' | tr -d '\000' | head -n1)"
+  if [ "$got" = "u:object_r:init_exec:s0" ]; then
+    pass "ext4 image labels /system/bin/init init_exec"
+  else
+    fail "ext4 /system/bin/init label is '$got' (want u:object_r:init_exec:s0 — the matchpathcon fallback used to yield the system_file default)"
+  fi
+fi
+
 echo "-- data-apps diversion"
 DATA="$IMG.data-apps"
 if [ -f "$DATA/manifest.jsonl" ]; then
@@ -500,11 +536,15 @@ fi
 
 echo "-- fs_config paths are partition-relative (absolute)"
 FSC="$(find "$BEDROCK_HOME/staging" -name fs_config -type f | head -n1)"
-# uid/gid in fs_config are the *fixture image's* ownership, which is whoever
-# built the fixture (root in a rootful CI job, the runner otherwise) — the point
-# is that they are read out of the image rather than assumed to be 0:0.
-FIX_UID="$(stat -c %u "$FS/system/bin/init")"
-FIX_GID="$(stat -c %g "$FS/system/bin/init")"
+# uid/gid in fs_config are the *fixture image's* ownership — whoever built the
+# fixture (0 under fakeroot, the runner otherwise). Read them out of the image
+# itself rather than assuming anything: that is the exact thing fs_config must
+# mirror. (stat on the fsroot would disagree whenever the fixture ran under
+# fakeroot.)
+FIX_UID="$(debugfs -R "stat /system/bin/init" "$WORK/system.img" 2>/dev/null | awk '/^User:/{print $2; exit}')"
+FIX_GID="$(debugfs -R "stat /system/bin/init" "$WORK/system.img" 2>/dev/null | awk '/^Group:/{print $2; exit}')"
+[ -n "$FIX_UID" ] || FIX_UID=0
+[ -n "$FIX_GID" ] || FIX_GID=0
 if [ -n "$FSC" ]; then
   # mode may be written 755 or 0755: both are the same octal to make_ext4fs
   if grep -q "^/system/bin/init $FIX_UID $FIX_GID 0*755" "$FSC"; then
@@ -541,6 +581,71 @@ if [ -f "$META" ]; then
   fi
 else
   fail "no build metadata written"
+fi
+
+echo "-- erofs build (--format erofs)"
+# The whole class of bugs this guards against, all erofs-only, all invisible to
+# the ext4 flow above:
+#   * mkfs.erofs labels by rule matching ONLY: it discards the staging tree's
+#     own security.selinux xattrs and leaves paths with no rule unlabeled
+#     (unlabeled_t on an enforcing device). The fixture's contexts cover
+#     exactly two paths — the root, /init and the bedrock-seeded files have no
+#     rule at all, and must still come out labeled.
+#   * ownership: mkfs.erofs applies no fs_config unless the distro build
+#     advertises --fs-config-file (most do not); bedrock must apply it under
+#     fakeroot instead, or every inode lands owned by the build user.
+#     /system/bin/sh ships 0:2000 in the fixture image.
+#   * meta must record format: erofs.
+if command -v mkfs.erofs >/dev/null 2>&1 && command -v dump.erofs >/dev/null 2>&1 \
+   && command -v fakeroot >/dev/null 2>&1; then
+  EIMG="$WORK/out-erofs/system.img"
+  if bash "$BEDROCK" build -o "$EIMG" --format erofs >"$WORK/build-erofs.log" 2>&1; then
+    pass "erofs build succeeded"
+  else
+    fail "erofs build failed"; sed 's/^/    /' "$WORK/build-erofs.log"
+  fi
+  [ -s "$EIMG" ] || fail "no erofs image written"
+  if [ "$(jq -r '.format // ""' "$EIMG.bedrock-meta.json" 2>/dev/null)" = "erofs" ]; then
+    pass "meta records format erofs"
+  else
+    fail "erofs meta format: $(jq -r '.format // "?"' "$EIMG.bedrock-meta.json" 2>/dev/null)"
+  fi
+  # ownership from fs_config, not from the build user
+  got="$(dump.erofs --path /system/bin/sh "$EIMG" 2>/dev/null | awk '/^Uid:/{print $2, $4}')"
+  if [ "$got" = "0 2000" ]; then
+    pass "erofs: /system/bin/sh owned 0:2000 (fs_config applied)"
+  else
+    fail "erofs: /system/bin/sh ownership '$got' (want 0 2000 — fs_config must be applied under fakeroot when mkfs.erofs lacks --fs-config-file)"
+  fi
+  # labels for paths no rule covers: the partition root, the boot layer's
+  # /init symlink, the bedrock-seeded files, and a plain GSI file. dump.erofs
+  # prints "Inode size: N   Xattr size: M" — M > 0 means the inode carries
+  # xattrs; erofs pools identical labels into a shared store, so a shared
+  # reference (small M) is as labeled as an inline value (large M).
+  for p in / /init /system/etc/bedrock/world /system/etc/hosts; do
+    sz="$(dump.erofs --path "$p" "$EIMG" 2>/dev/null | sed -n 's/.*Xattr size: //p')"
+    if [ -n "$sz" ] && [ "$sz" -gt 0 ] 2>/dev/null; then
+      pass "erofs: $p carries a SELinux label (xattr size $sz)"
+    else
+      fail "erofs: $p is unlabeled — mkfs.erofs leaves rule-less paths unlabeled, so bedrock must append an exact per-path entry"
+    fi
+  done
+  if command -v fsck.erofs >/dev/null 2>&1 && fsck.erofs "$EIMG" >/dev/null 2>&1; then
+    pass "fsck.erofs accepts the image"
+  else
+    fail "fsck.erofs rejects the built erofs image"
+  fi
+  # verify needs erofsfuse to mount erofs, and distro erofs-utils usually ship
+  # without it — tolerate exactly that, nothing else
+  if bash "$BEDROCK" verify "$EIMG" >"$WORK/verify-erofs.log" 2>&1; then
+    pass "erofs verify OK"
+  elif grep -q "erofsfuse" "$WORK/verify-erofs.log"; then
+    pass "erofs verify skipped (no erofsfuse in this erofs-utils build)"
+  else
+    fail "erofs verify failed"; sed 's/^/    /' "$WORK/verify-erofs.log"
+  fi
+else
+  echo "  SKIP: mkfs.erofs / dump.erofs not available (install erofs-utils)"
 fi
 
 echo "-- native fetch: a wrong pinned sha256 is refused"

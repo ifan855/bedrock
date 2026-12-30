@@ -2452,12 +2452,22 @@ cmd_build(){
     [ -n "$_ctxf" ] && cat "$_ctxf" >> "$ctx"
   done < <(_fs_context_files "$TREE")
   [ -s "$ctx" ] || ctx=""
+  # erofs labeling input: the merged contexts above PLUS an exact escaped
+  # per-path entry for every inode (see _erofs_contexts). mkfs.erofs labels by
+  # rule matching only — it discards the tree's own labels and leaves a path
+  # without a rule UNLABELED (unlabeled_t on an enforcing device) — so the
+  # image's own rules alone are not enough for a bootable image.
+  local ectx=""
+  if [ "$fmt" = "erofs" ]; then
+    ectx="$BEDROCK_TMP/erofs_file_contexts"
+    _erofs_contexts "$TREE" "$fsconfig" "$declared_ctx" "${_IMG_LAYOUT:-system-as-root}" "$ectx"
+  fi
   if [ "${_IMG_LAYOUT:-system-as-root}" = "device-root" ]; then
     imgsrc="$TREE"
   else
     imgsrc="$TREE/system"
   fi
-  _build_image "$imgsrc" "$img" "$fmt" "$fsconfig" "$ctx" "$sparse"
+  _build_image "$imgsrc" "$img" "$fmt" "$fsconfig" "$ctx" "$sparse" "$ectx"
   [ -s "$img" ] || die "image builder produced nothing"
   if [ "$_BUILT_FORMAT" = "ext4" ]; then
     # authoritative labeling: the grabber-declared labels from the source image,
@@ -2592,6 +2602,103 @@ _fs_context_files(){ # TREE -> newline list of context files present in the imag
     "$t/system/product/etc/selinux/product_file_contexts"; do
     [ -f "$p" ] && printf '%s\n' "$p"
   done
+  return 0
+}
+
+# matchpathcon -n prints the context with NO path column ("u:object_r:..."),
+# and "<<none>>" is its no-match marker. Reading that one-field output as two
+# fields (`awk '{print $2}'`) yields "" for every lookup, so every path fell to
+# the system_file default with no warning. One parsing point for every caller.
+# Always exits 0: an assignment like `label="$(...)"` inherits the substitution's
+# status, and a 1 here would end the whole build under `set -e` — silently.
+_matchpathcon_lookup(){ # CTXFILE PATH -> label on stdout, empty on no rule
+  local out
+  out="$(matchpathcon -n -f "$1" "$2" 2>/dev/null || true)"
+  case "$out" in
+    ""|"<<none>>") ;;
+    *) printf '%s\n' "$out" ;;
+  esac
+  return 0
+}
+
+# file_contexts entries are regexes: escape a literal path's metacharacters so
+# the entry matches that path and nothing else.
+_ctx_escape(){ # PATH -> regex-escaped path
+  printf '%s' "$1" | awk '{ gsub(/[][\\.*^$()+?{}|]/, "\\\\&"); print }'
+}
+
+# The contexts file handed to mkfs.erofs --file-contexts. mkfs.erofs labels by
+# rule matching only: it DISCARDS the staging tree's own security.selinux
+# xattrs, and a path with no rule lands with no label at all — unlabeled_t on
+# an enforcing device, where the boot chain cannot even exec init. The image's
+# own file_contexts (plat + system_ext + product) are included verbatim, then
+# an exact escaped per-path entry is appended for every inode the build
+# recorded, in the same priority order the ext4 labeling uses: the label the
+# grabber read out of the source image first, the image's own rules
+# (matchpathcon) second, the system_file default last. Exact entries outrank
+# broad rules in libselinux's best-match, so the erofs image comes out labeled
+# exactly like the GSI it was sliced from — like the ext4 image, not merely
+# "labeled enough".
+_erofs_contexts(){ # TREE FS_CONFIG DECLCTX LAYOUT OUT
+  local tree="$1" fsc="$2" declctx="$3" layout="$4" out="$5"
+  local -A DCTX=()
+  local p c uid gid mode rest
+  if [ -f "$declctx" ]; then
+    while IFS=$'\t' read -r p c; do
+      [ -n "$p" ] && [ -n "$c" ] && DCTX["$p"]="$c"
+    done < "$declctx"
+  fi
+  : > "$out"
+  while IFS= read -r c; do
+    [ -n "$c" ] && cat "$c" >> "$out"
+  done < <(_fs_context_files "$tree")
+  # a matchpathcon probe file (same rules), when the tool is present
+  local mctx=""
+  if command -v matchpathcon >/dev/null 2>&1 && [ -s "$out" ]; then
+    mctx="$out.probe"; cp -f "$out" "$mctx"
+  fi
+  # the partition root: mkfs.erofs matches "/" for it. A root-layer grab
+  # declares "." (the device-root partition root); on the content-at-root
+  # layout the image root is the source's /system directory, declared under
+  # "system". Neither found: rootfs, what a device-root image carries.
+  local rootkey="system"
+  [ "$layout" = "device-root" ] && rootkey="."
+  local rootlabel="${DCTX[$rootkey]:-}"
+  if [ -z "$rootlabel" ] && [ -n "$mctx" ]; then
+    rootlabel="$(_matchpathcon_lookup "$mctx" "/")"
+  fi
+  [ -n "$rootlabel" ] || rootlabel="u:object_r:rootfs:s0"
+  printf '%s\t%s\n' "/" "$rootlabel" >> "$out"
+  # one exact entry per fs_config path
+  while read -r p uid gid mode rest; do
+    [ -n "$p" ] || continue
+    case "$p" in \#*) continue ;; esac
+    [ "$p" != "." ] || continue
+    # fs_config paths are partition-relative; erofs matches image paths. On
+    # device-root the partition root is the image root (fs path == image
+    # path); on content-at-root the image root is the system tree itself, so
+    # "/system" IS "/" and "/bin/init" stays "/bin/init".
+    local ep
+    if [ "$layout" = "device-root" ]; then
+      ep="$p"
+    elif [ "$p" = "/system" ]; then
+      ep="/"
+    else
+      ep="/${p#/system/}"
+    fi
+    [ "$ep" != "/" ] || continue        # the root entry is written above
+    # tree-relative spelling for the declared-context lookup
+    local tp="system${p#/}"
+    [ "$layout" = "device-root" ] && tp="${p#/}"
+    # runtime path ("/system/...") for the rule lookup on both layouts
+    local rtp
+    if [ "$layout" = "device-root" ]; then rtp="$p"; else rtp="/system${p#/system/}"; fi
+    local lbl="${DCTX[$tp]:-}"
+    [ -n "$lbl" ] || { [ -n "$mctx" ] && lbl="$(_matchpathcon_lookup "$mctx" "$rtp")"; }
+    [ -n "$lbl" ] || lbl="u:object_r:system_file:s0"
+    printf '%s\t%s\n' "$(_ctx_escape "$ep")" "$lbl" >> "$out"
+  done < "$fsc"
+  rm -f "$mctx" 2>/dev/null || true
   return 0
 }
 
@@ -2771,8 +2878,12 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT LAYOUT("device-root"|"system-as-root
       if [ -n "$ctxfile" ]; then
         # no rule is an expected outcome (handled below: count it and use
         # the default label), so a failed lookup must yield "" here rather
-        # than fail the whole build under pipefail + set -e
-        label="$(matchpathcon -n -f "$ctxfile" "$imgpath" 2>/dev/null | awk '{print $2}' || true)"
+        # than fail the whole build under pipefail + set -e.
+        # _matchpathcon_lookup: matchpathcon -n prints the context alone, and
+        # "<<none>>" means no rule. (The old `awk '{print $2}'` read field 2
+        # of a one-field line — "" for every lookup, so every file silently
+        # fell to the system_file default.)
+        label="$(_matchpathcon_lookup "$ctxfile" "$imgpath")"
         [ -n "$label" ] || norule=$((norule + 1))
       else
         norule=$((norule + 1))
@@ -3466,6 +3577,10 @@ _cap_to_text(){ # HEXMASK -> "cap_a,cap_b=ep" ("" when empty or unrepresentable)
   [ -n "$mask" ] || return 0
   mask="${mask#0x}"; mask="${mask#0X}"
   [[ "$mask" =~ ^[0-9a-fA-F]+$ ]] || return 0
+  # decimalize first: a padded hex mask like 0x000000c0 (what real GSIs carry
+  # for run-as and friends) parses as bad OCTAL in ((...)), and every
+  # capability was silently dropped
+  mask=$((16#$mask))
   for i in "${!_CAP_NAMES[@]}"; do
     bit=$(( 1 << i ))
     if (( ( mask & bit ) != 0 )); then
@@ -3474,7 +3589,7 @@ _cap_to_text(){ # HEXMASK -> "cap_a,cap_b=ep" ("" when empty or unrepresentable)
   done
   # bits beyond the named table (>= 41) would be silently dropped; say so
   if (( mask >= (1 << ${#_CAP_NAMES[@]}) )); then
-    printf 'cap_mask_0x%s=ep' "$mask" 2>/dev/null || return 1
+    printf 'cap_mask_0x%x=ep' "$mask" 2>/dev/null || return 1
     return 0
   fi
   [ -n "$out" ] && printf '%s=ep' "$out"
@@ -3524,6 +3639,38 @@ _mke2fs_dedup_flags(){ # -> prints mke2fs -O flags or ""
 
 _mke2fs_no_journal(){ # -> "-O ^has_journal" (Android system images carry no journal)
   printf '%s' '-O ^has_journal'
+}
+
+# Build an erofs image the way the ext4 path builds its own: fs_config
+# (ownership, modes, capabilities) applied to the staging tree and the mkfs
+# itself, both inside ONE fakeroot session — fakeroot's ownership database
+# lives only for the session, so chowns in a first session are invisible to an
+# mkfs.erofs run in a second one, and every inode would land owned by the
+# build user instead of the GSI's root:shell etc. Used when the installed
+# mkfs.erofs does not advertise --fs-config-file, which applies the same file
+# natively.
+_erofs_from_tree(){ # SRC OUT FS_CONFIG CONTEXTS
+  local src="$1" out="$2" fsc="$3" ctx="$4"
+  local helper="$BEDROCK_TMP/apply-fs-config-erofs.$$.sh"
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    declare -f _apply_fs_config_to_tree _cap_to_text
+    printf '_CAP_NAMES=('
+    printf '"%s" ' "${_CAP_NAMES[@]}"
+    printf ')\n'
+    printf 'set -e\n'
+    if [ -n "$fsc" ] && [ -f "$fsc" ]; then
+      printf '_apply_fs_config_to_tree %q %q\n' "$fsc" "$src"
+    fi
+    printf 'mkfs.erofs --quiet'
+    if [ -n "$ctx" ]; then printf ' --file-contexts=%q' "$ctx"; fi
+    printf ' %q.tmp %q\n' "$out" "$src"
+  } > "$helper"
+  fakeroot -- bash "$helper" || die "mkfs.erofs failed"
+  rm -f "$helper"
+  [ -s "${out}.tmp" ] || die "mkfs.erofs produced an empty image"
+  mv -f "${out}.tmp" "$out"
+  return 0
 }
 
 # mkfs.erofs grows features across releases, and SELinux support is a build
@@ -3576,8 +3723,8 @@ _ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE
   return 0
 }
 
-_build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE]
-  local src="$1" out="$2" fmt="$3" fsc="$4" ctx="$5" sparse="${6:-0}"
+_build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE] [EROFS-CONTEXTS]
+  local src="$1" out="$2" fmt="$3" fsc="$4" ctx="$5" sparse="${6:-0}" ectx="${7:-}"
   _BUILT_FORMAT=""
   case "$fmt" in
     auto) fmt="ext4" ;;
@@ -3627,24 +3774,44 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE]
   # erofs
   if command -v mkfs.erofs >/dev/null 2>&1; then
     say "building erofs image with mkfs.erofs"
-    local -a eargs=( --quiet )
+    note "erofs output needs a device kernel with EROFS support — a kernel that cannot mount erofs bootloops with this image no matter what bedrock puts in it (ext4 output has no such requirement)"
     # --file-contexts (SELinux) and --fs-config-file (ownership/mode/caps) are
     # both optional: --file-contexts needs erofs-utils built with SELinux, and
     # --fs-config-file arrived in 1.3. Passing either to a build that does not
     # advertise it is a hard error, so probe first. When --file-contexts is
     # unavailable the staging tree's own security.selinux xattrs (applied by
     # _label_and_fsconfig) are preserved by erofs instead.
-    if [ -n "$ctx" ] && _erofs_supports file-contexts; then
-      eargs+=( --file-contexts="$ctx" )
-    elif [ -n "$ctx" ]; then
+    # $ectx (the augmented contexts file from _erofs_contexts) beats the plain
+    # merged $ctx: mkfs.erofs discards the tree's own labels and labels by
+    # rule matching only, so paths without a rule would land UNLABELED, and
+    # paths whose source label came from rules the source image did not ship
+    # would get the broad rule's label instead of the source's own.
+    local erofs_ctx=""
+    if [ -n "$ectx" ] && _erofs_supports file-contexts; then
+      erofs_ctx="$ectx"
+    elif [ -n "$ectx" ]; then
       warn "mkfs.erofs lacks --file-contexts (rebuild erofs-utils with SELinux support); relying on the staging tree's security.selinux xattrs"
     fi
     if [ -n "$fsc" ] && [ -f "$fsc" ] && _erofs_supports fs-config-file; then
+      # native fs_config: mkfs.erofs applies ownership/mode/caps itself
+      local -a eargs=( --quiet )
+      [ -n "$erofs_ctx" ] && eargs+=( --file-contexts="$erofs_ctx" )
       eargs+=( --fs-config-file="$fsc" )
+      mkfs.erofs "${eargs[@]}" "$out" "$src" || die "mkfs.erofs failed"
+      _BUILT_FORMAT="erofs"
+      return 0
     fi
-    mkfs.erofs "${eargs[@]}" "$out" "$src" || die "mkfs.erofs failed"
-    _BUILT_FORMAT="erofs"
-    return 0
+    # no native fs_config (most distro erofs-utils ship without it): apply it
+    # to the tree and build in the same fakeroot session. Without it every
+    # inode lands owned by the build user — the GSI's root:shell, the 0:0
+    # defaults, the root dir's own uid all lost, and the capabilities with
+    # them — which `verify` refuses and no enforcing device should trust.
+    if command -v fakeroot >/dev/null 2>&1; then
+      _erofs_from_tree "$src" "$out" "$fsc" "$erofs_ctx"
+      _BUILT_FORMAT="erofs"
+      return 0
+    fi
+    die "no way to apply fs_config to an erofs image: mkfs.erofs lacks --fs-config-file and fakeroot is missing. Install fakeroot (or erofs-utils built with fs_config support); an image whose every inode is owned by the build user is not shippable."
   fi
   die "no erofs image builder available. Install erofs-utils (mkfs.erofs)."
 }
@@ -3714,10 +3881,12 @@ _label_image(){ # IMG LAYOUT TREE FSC DECLCTX
       [ -n "$c" ] || c="${DCTX[${p#/}]:-}"
       if [ -z "$c" ] && [ -n "$ctxfile" ]; then
         # the path as the device sees it at runtime: /system/... on both layouts
+        # (_matchpathcon_lookup: -n prints the context alone; the old
+        # `awk '{print $2}'` always read "" out of it)
         if [ "$layout" = "device-root" ]; then
-          c="$(matchpathcon -n -f "$ctxfile" "$p" 2>/dev/null | awk '{print $2}' || true)"
+          c="$(_matchpathcon_lookup "$ctxfile" "$p")"
         else
-          c="$(matchpathcon -n -f "$ctxfile" "/system${p#/}" 2>/dev/null | awk '{print $2}' || true)"
+          c="$(_matchpathcon_lookup "$ctxfile" "/system${p#/}")"
         fi
       fi
       if [ -z "$c" ]; then
@@ -4256,6 +4425,10 @@ cmd_doctor(){
   else
     printf '  MISSING image builder — install make_ext4fs / erofs-utils / e2fsprogs+fakeroot\n'; hard_fail=1
     out+='{"check": "image builder", "ok": false},'
+  fi
+  if command -v mkfs.erofs >/dev/null 2>&1; then
+    printf '  note    erofs output (--format erofs) needs a device kernel with EROFS support; a kernel without it cannot mount the image at all (bootloop) — ext4 output has no such requirement\n'
+    out+='{"check": "erofs kernel support", "ok": true, "note": "device-side requirement"},'
   fi
   _chk 0 "getfattr (label checks)" getfattr
   _chk 0 "setfattr (labeling)" setfattr
