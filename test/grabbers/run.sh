@@ -107,6 +107,22 @@ run(){ # one command, prints what the real debugfs would print
       if [ "$rel" = "." ]; then cp -a "$model/." "$dst/"; rm -f "$dst/.meta" "$dst/.caps"
       else cp -a "$model/$rel" "$dst/"; fi
       ;;
+    ls\ *)
+      # one line per entry, name in field 9 — the shape the grabber's root-layer
+      # listing parses (mode fields are ignored there)
+      local lsrc lrel
+      lsrc="$(printf '%s' "$1" | sed 's/^ls -l "\(.*\)"$/\1/; s/^ls "\(.*\)"$/\1/')"
+      lrel="$(trim "$lsrc")"
+      if [ "$lrel" = "." ]; then lsrc="$model"; else lsrc="$model/$lrel"; fi
+      [ -d "$lsrc" ] || { echo "ls: File not found" >&2; return 1; }
+      local ent bn i=0
+      while IFS= read -r -d '' ent; do
+        bn="$(basename "$ent")"
+        case "$bn" in .meta|.caps) continue ;; esac
+        i=$((i + 1))
+        printf '%6d 040755 (2)      0      0    4096  1-Jan-2009 08:00 %s\n' "$((100 + i))" "$bn"
+      done < <(find "$lsrc" -mindepth 1 -maxdepth 1 -print0 | sort -z)
+      ;;
     *) echo "stub debugfs: unsupported command: $1" >&2; return 1 ;;
   esac
 }
@@ -329,7 +345,7 @@ printf 'ui apk\n' > "$DR/system/system_ext/priv-app/SysUI/SysUI.apk"
 ln -s /system/bin "$DR/bin"
 ln -s /system/etc "$DR/etc"
 ln -s /system/bin/init "$DR/init"
-printf 'bin\t0\t0\t0120777\netc\t0\t0\t0120777\ninit\t0\t0\t0120777\nsystem/bin\t0\t2000\t040755\nsystem/bin/init\t0\t0\t0100755\nsystem/etc\t0\t0\t040755\nsystem/etc/build.prop\t0\t0\t0100644\nsystem/system_ext\t0\t0\t040755\nsystem/system_ext/priv-app\t0\t0\t040755\nsystem/system_ext/priv-app/SysUI\t0\t0\t040755\nsystem/system_ext/priv-app/SysUI/SysUI.apk\t0\t0\t0100644\n' > "$DR/.meta"
+printf '.\t0\t0\t040755\nbin\t0\t0\t0120777\netc\t0\t0\t0120777\ninit\t0\t0\t0120777\nsystem/bin\t0\t2000\t040755\nsystem/bin/init\t0\t0\t0100755\nsystem/etc\t0\t0\t040755\nsystem/etc/build.prop\t0\t0\t0100644\nsystem/system_ext\t0\t0\t040755\nsystem/system_ext/priv-app\t0\t0\t040755\nsystem/system_ext/priv-app/SysUI\t0\t0\t040755\nsystem/system_ext/priv-app/SysUI/SysUI.apk\t0\t0\t0100644\n' > "$DR/.meta"
 grabdr(){ # FROM TO MODE [env...]
   local from="$1" to="$2" mode="$3"; shift 3
   rm -rf "$WORK/out-d" "$WORK/out-d.meta"; mkdir -p "$WORK/out-d"
@@ -349,7 +365,7 @@ else
   fail "device-root tree grab"; show "$WORK/grabd.log"
 fi
 if [ -f "$WORK/out-d.meta" ] && grep -qx ". 0 2000 0755" "$WORK/out-d.meta" \
-   && grep -qx "init 0 0 0755" "$WORK/out-d.meta"; then
+   && grep -Eq "^init 0 0 0755( context=[^ ]+)?$" "$WORK/out-d.meta"; then
   pass "device-root tree ownership read from the image"
 else
   fail "device-root ownership: $(tr '\n' ' ' < "$WORK/out-d.meta" 2>/dev/null)"
@@ -373,6 +389,49 @@ if grabdr /system/apex/com.android.art /system/apex/com.android.art tree \
   pass "device-root: /system/apex/com.android.art mount point resolves to the packaged .apex under system/"
 else
   fail "device-root APEX grab"; show "$WORK/grabd.log"
+fi
+
+echo "-- root-layer grab: the device-root boot layer"
+# What android-base grabs so a composed image can mirror the source layout:
+# every image-root entry beside the system tree itself (the compat symlinks,
+# the mount-point dirs, root files) — and never a second copy of the tree.
+if grabdr / / root \
+   && [ -L "$WORK/out-d/init" ] && [ "$(readlink "$WORK/out-d/init" 2>/dev/null)" = "/system/bin/init" ] \
+   && [ -L "$WORK/out-d/bin" ] && [ "$(readlink "$WORK/out-d/bin" 2>/dev/null)" = "/system/bin" ] \
+   && [ ! -e "$WORK/out-d/system" ]; then
+  pass "root grab landed the boot layer (init/bin/etc symlinks) without the system tree"
+else
+  fail "root-layer grab"; show "$WORK/grabd.log"
+fi
+if grep -q '^# bedrock-image-layout: device-root$' "$WORK/out-d.meta" 2>/dev/null \
+   && grep -q '^init 0 0 0777' "$WORK/out-d.meta" 2>/dev/null \
+   && grep -q '^\. 0 0 0755' "$WORK/out-d.meta" 2>/dev/null; then
+  pass "root grab declared the device-root layout and per-entry metadata"
+else
+  fail "root-layer metadata: $(tr '\n' '|' < "$WORK/out-d.meta" 2>/dev/null)"
+fi
+# on a system-as-root source there is no separate layer: an optional root grab
+# must match nothing, and a mandatory one must say why
+rm -rf "$WORK/out-l" "$WORK/out-l.meta"; mkdir -p "$WORK/out-l"
+if GRAB_ARGS='{"optional":true}' STUB_FS="$FS" PATH="$WORK/stub:$PATH" \
+   SOURCE_KIND=gsi SOURCE_URL="file://$WORK/system.img" SOURCE_SHA256="$IMG_SHA" \
+   CACHE="$WORK/cache" OUT="$WORK/out-l" ANDROID_VERSION=18 \
+   GRAB_FROM=/ GRAB_TO=/ GRAB_MODE=root GRAB_META="$WORK/out-l.meta" \
+   bash "$GSI" >"$WORK/grabl.log" 2>&1 \
+   && [ ! -e "$WORK/out-l/bin" ]; then
+  pass "optional root grab on a system-as-root source matches nothing"
+else
+  fail "optional root grab on system-as-root source"; show "$WORK/grabl.log"
+fi
+if ! GRAB_ARGS='{}' STUB_FS="$FS" PATH="$WORK/stub:$PATH" \
+   SOURCE_KIND=gsi SOURCE_URL="file://$WORK/system.img" SOURCE_SHA256="$IMG_SHA" \
+   CACHE="$WORK/cache" OUT="$WORK/out-l" ANDROID_VERSION=18 \
+   GRAB_FROM=/ GRAB_TO=/ GRAB_MODE=root GRAB_META="$WORK/out-l.meta" \
+   bash "$GSI" >"$WORK/grabl2.log" 2>&1 \
+   && grep -q "no separate root layer" "$WORK/grabl2.log"; then
+  pass "mandatory root grab on a system-as-root source is refused with an explanation"
+else
+  fail "mandatory root grab on system-as-root source"; show "$WORK/grabl2.log"
 fi
 
 echo "-- missing extractor is refused with an explanation"
@@ -543,7 +602,7 @@ if rgrab /system/bin /system/bin tree; then
   # unprivileged fixture carries the build user's ids. Either way the numbers
   # must come from the image, not from a hardcoded default.
   WANT="init $(stat -c %u "$FIX/bin/init") $(stat -c %g "$FIX/bin/init") 0755"
-  if grep -qx "$WANT" "$WORK/rout.meta"; then
+  if grep -Eq "^${WANT}( context=[^ ]+)?$" "$WORK/rout.meta"; then
     pass "real image: uid/gid/mode declared ($WANT)"
   else
     fail "real image: ownership not declared (want '$WANT'): $(tr '\n' ' ' < "$WORK/rout.meta")"

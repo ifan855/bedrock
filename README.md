@@ -522,10 +522,10 @@ A grabber must:
 3. **Declare what only you can see.** An unprivileged extraction cannot `chown`, so a tarball's uid/gid is lost by the time bedrock looks at the staging tree, and capabilities live in xattrs that many extractors drop. The grabber saw the source: it may write `$GRAB_META` with one line per path it produced, and bedrock uses that instead of `stat`:
 
    ```
-   <path> <uid> <gid> <mode> [capabilities=0x..]
+   <path> <uid> <gid> <mode> [capabilities=0x..] [context=<selinux label>]
    ```
 
-   `<path>` is relative to the grab's destination (`.` means the destination itself), so a grab of `/system/bin` that declares `init 0 2000 755` produces `bin/init 0 2000 755` in fs_config. The shipped `gsi` grabber does exactly this: it reads uid/gid, mode and `security.capability` back out of the image it just extracted (`debugfs stat` per path, one process for the whole subtree), because an unprivileged extraction cannot carry any of them itself. `0x..` is the permitted capability mask, exactly as fs_config wants it (not the raw xattr). Only the package that ends up owning a path may describe it — a file another package overrode keeps the winner's metadata. Nothing else about the build changes if a grabber writes nothing.
+   `<path>` is relative to the grab's destination (`.` means the destination itself), so a grab of `/system/bin` that declares `init 0 2000 755` produces `/system/bin/init 0 2000 755` in fs_config. A grabber that also declares `context=` gives bedrock the source's own SELinux label for the path, and the built image is relabeled with it verbatim after mkfs (`debugfs ea_set`, one process) — the composed image then carries exactly the labels the GSI had, no `matchpathcon` and no privilege needed. The shipped `gsi` grabber does exactly this: it reads uid/gid, mode, `security.capability` and `security.selinux` back out of the image it just extracted (batched `debugfs stat` plus an `ea_get` pass for contexts too long for `stat` to print, one process per pass for the whole subtree), because an unprivileged extraction cannot carry any of them itself. `0x..` is the permitted capability mask, exactly as fs_config wants it (not the raw xattr). Only the package that ends up owning a path may describe it — a file another package overrode keeps the winner's metadata. Nothing else about the build changes if a grabber writes nothing.
 4. **Write only into `$OUT`.** Never modify `$CACHE` or anything outside `$OUT`.
 5. **Exit nonzero on any failure.** bedrock aborts the build.
 
@@ -821,13 +821,12 @@ sepolicy/*.cil
 
 A GSI's policy is *files*, not just inode attributes: `/system/etc/selinux/` holds `plat_file_contexts`, `plat_property_contexts`, `plat_sepolicy.cil`, and often `precompiled_sepolicy`. `bedrock`'s `base` package grabs `/system/etc` like any other directory, so all of it lands in the staging tree, and the `sepolicy` fragments above are appended to the copy in that tree. Nothing about reading the GSI by extraction changes that — a file is a file whether it was copied out by `debugfs`, `tar` or `cp`.
 
-Labels are then re-derived rather than trusted: `build` writes `fs_config` (uid/gid/mode/capabilities) and hands the tree's `plat_file_contexts` to the image builder, which labels every inode as it writes it (`make_ext4fs -S`, `mkfs.erofs --file-contexts`). So the answer to "the extractor dropped `security.selinux`, is the image unlabeled?" is no: the label was never the source of truth, the policy file in the tree is, and that file was extracted.
+Labels are then re-derived rather than trusted: `build` hands the image's own merged `file_contexts` to the image builder (`make_ext4fs -S`, `mkfs.erofs --file-contexts`), and after mkfs relabels every inode of the built ext4 image with `debugfs ea_set` — from the labels the grabber read out of the source image's own inodes first, then from the packaged policy, then the `system_file` default. So the answer to "the extractor dropped `security.selinux`, is the image unlabeled?" is no: an unprivileged build still produces a fully labeled, bootable image.
 
-Three honest limits, all reported rather than glossed over:
+Two honest limits, all reported rather than glossed over:
 
-- **a path the packaged policy does not match keeps no label** — the mount backend would have copied whatever the source inode had. A GSI whose labels disagree with its own `plat_file_contexts` is a broken GSI, but read it with `--gsi-backend mount` if you need the bytes as they are;
-- **the `mke2fs -d` fallback applies no labels at all** — it has no `-S` equivalent, so an image built that way is unlabeled. `build` says which builder it used; `verify` reports the labels it finds;
-- **file capabilities** are read out of the inode and declared (`$GRAB_META`), so `make_ext4fs -C`/`mkfs.erofs --fs-config-file` apply them; `mke2fs` cannot, and `build` warns when that is the case.
+- **a path the packaged policy does not match and the grabber did not label keeps the `system_file` default** — the mount backend would have copied whatever the source inode had. A GSI whose labels disagree with its own `plat_file_contexts` is a broken GSI, but read it with `--gsi-backend mount` if you need the bytes as they are;
+- **erofs images rely on `mkfs.erofs --file-contexts`** for labeling (debugfs cannot write erofs); an erofs-utils built without SELinux support produces an unlabeled image and `build` says so.
 
 ### Ownership
 

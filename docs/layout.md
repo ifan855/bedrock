@@ -118,9 +118,27 @@ so the compatibility symlinks cannot win even if a zip carries both.
 ## Where files land in the built image
 
 The staging tree mirrors the running-system layout (`tree/system/...`). The
-built image's root is the content of `tree/system/` — system-as-root — so
-flattened system_ext content appears at the image root as `system_ext/...`,
-exactly like the source GSI. `bedrock verify` checks this layout.
+built image mirrors the **source's** partition layout:
+
+- **device-root source** (Google's GSI zips since Android 13): the composed
+  image is device-root too. The partition root is the device root — the
+  grabbed boot layer (`/init -> /system/bin/init` and the compat symlinks,
+  the `/apex`, `/linkerconfig`, ... mount points, `init.environ.rc`) sits
+  beside the real tree under `system/`, exactly like the source GSI. The boot
+  layer comes from `android-base`'s root-layer grab (`from = "/"`,
+  `type = "root"`), and the grabber reports the layout it saw; the build
+  mirrors it and records it in the build metadata (`layout`).
+- **system-as-root source** (older GSIs, third-party zips): the image root is
+  the content of `tree/system/` — content-at-root — as before. The root-layer
+  grab matches nothing on such sources (it is optional), so nothing is
+  synthesized.
+
+Flattened system_ext content appears under `system/system_ext/...` on a
+device-root image and at the image root on a content-at-root one — always the
+way the source GSI lays it out. `bedrock verify` detects which layout the
+image uses and checks the boot layer against it: a device-root image must
+carry `/init` at the partition root, a content-at-root image must carry
+`bin/init` — an image that satisfies neither cannot boot.
 
 ## Choosing where a grab lands: `partition`
 

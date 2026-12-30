@@ -31,6 +31,21 @@ license     = "Apache-2.0"
 id      = "*"
 depends = []
 
+# The image-root layer of a device-root source (Google's GSI zips since Android
+# 13): /init (-> /system/bin/init) and the compat symlinks, the mount-point
+# directories (apex, linkerconfig, odm, ...) and root files (init.environ.rc).
+# Without it the composed image is content-at-root: no /init for the boot chain
+# to exec, no /system/... after first-stage init pivots — a boot loop. Optional:
+# system-as-root sources (older GSIs) have no separate layer, and the grab
+# reports nothing. The grabber tells the build which layout the source uses and
+# the composed image mirrors it.
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/"
+to           = "/"
+type         = "root"
+args         = { optional = true }
+
 [[version.grab]]
 source       = "gsi:$version"
 from         = "/system/bin"

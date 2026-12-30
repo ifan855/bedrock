@@ -49,7 +49,7 @@ trap cleanup EXIT
 # real tree is what made builds die with "extraction /system/bin did not
 # produce a directory".
 FS="$WORK/fsroot"
-mkdir -p "$FS/system/bin" "$FS/system/etc/permissions" "$FS/system/fonts" \
+mkdir -p "$FS/apex" "$FS/system/bin" "$FS/system/etc/permissions" "$FS/system/fonts" \
          "$FS/system/framework" "$FS/system/priv-app/Settings" \
          "$FS/system/system_ext/priv-app/SystemUI" \
          "$FS/system/system_ext/priv-app/Launcher3QuickStep" \
@@ -122,7 +122,9 @@ grabber = "gsi"
 EOF
 
 # base: the image-root files and the trees the boot chain needs. Without these
-# the image cannot boot, whatever else is installed.
+# the image cannot boot, whatever else is installed. The root-layer grab is what
+# android-base carries: on a device-root source (like this fixture) it grabs
+# /init and the compat symlinks and makes the build compose a device-root image.
 cat > "$REPO/bedrock/base.pkg" <<'EOF'
 schema = 1
 
@@ -134,6 +136,13 @@ license     = "Apache-2.0"
 [[version]]
 id      = "*"
 depends = []
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/"
+to     = "/"
+type   = "root"
+args   = { optional = true }
 
 [[version.grab]]
 source = "gsi:$version"
@@ -428,23 +437,44 @@ if [ "$mounted" = 0 ] && command -v debugfs >/dev/null 2>&1; then
   if debugfs -R "rdump / $MNT" "$IMG" >/dev/null 2>&1; then mounted=1; fi
 fi
 if [ "$mounted" = 1 ]; then
-  # image root is the content of /system: build.prop sits at the root
-  for f in build.prop init.rc bin/init etc/hosts etc/drop-in.conf fonts/Roboto-Regular.ttf \
-           system_ext/priv-app/SystemUI/SystemUI.apk \
-           priv-app/Settings/Settings.apk framework/framework.jar \
-           apex/com.android.runtime.apex apex/com.android.other.capex; do
+  # the source GSI is device-root, so the composed image mirrors it: the system
+  # tree under system/, the grabbed boot layer (init + compat symlinks) at the
+  # partition root, flattened system_ext/product inside system/
+  for f in system/build.prop system/init.rc system/bin/init system/etc/hosts \
+           system/etc/drop-in.conf system/fonts/Roboto-Regular.ttf \
+           system/system_ext/priv-app/SystemUI/SystemUI.apk \
+           system/priv-app/Settings/Settings.apk system/framework/framework.jar \
+           system/apex/com.android.runtime.apex system/apex/com.android.other.capex; do
     if [ -e "$MNT/$f" ]; then pass "image contains $f"; else fail "image is missing $f"; fi
   done
-  if [ "$(cat "$MNT/etc/drop-in.conf" 2>/dev/null)" = "drop-in stub" ]; then
+  if [ "$(cat "$MNT/system/etc/drop-in.conf" 2>/dev/null)" = "drop-in stub" ]; then
     pass "natively fetched file has the right content"
   else
     fail "natively fetched file content mismatch"
   fi
   if [ -e "$MNT/xbin" ]; then fail "optional grab created /xbin out of nothing"; else pass "optional grab skipped cleanly"; fi
-  if [ ! -e "$MNT/system/bin/init" ]; then
-    pass "no stray /system level inside the image root"
+  # the device-root boot layer: without it the image cannot boot (no /init for
+  # the boot chain to exec, no /system/... after first-stage init pivots)
+  if [ -e "$MNT/system/bin/init" ] && [ -L "$MNT/init" ] \
+     && [ "$(readlink "$MNT/init" 2>/dev/null)" = "/system/bin/init" ]; then
+    pass "device-root boot layer present (/init -> /system/bin/init)"
   else
-    fail "grabs landed under a /system directory inside the image"
+    fail "device-root boot layer missing or wrong (init: $(ls -l "$MNT/init" 2>/dev/null || echo none))"
+  fi
+  if [ -L "$MNT/bin" ] && [ "$(readlink "$MNT/bin" 2>/dev/null)" = "/system/bin" ]; then
+    pass "compat symlink /bin -> /system/bin"
+  else
+    fail "compat symlink /bin missing"
+  fi
+  if [ -d "$MNT/apex" ]; then
+    pass "mount-point dir /apex at the partition root"
+  else
+    fail "no /apex mount point at the partition root"
+  fi
+  if [ ! -f "$MNT/build.prop" ]; then
+    pass "build.prop sits under system/, not at the partition root"
+  else
+    fail "system content leaked to the partition root (build.prop)"
   fi
   (fusermount3 -u "$MNT" 2>/dev/null || fusermount -u "$MNT" 2>/dev/null || umount "$MNT" 2>/dev/null) || true
 else
@@ -468,7 +498,7 @@ else
   fail "no data-apps manifest: partition = data did not divert the app"
 fi
 
-echo "-- fs_config paths are image-root relative"
+echo "-- fs_config paths are partition-relative (absolute)"
 FSC="$(find "$BEDROCK_HOME/staging" -name fs_config -type f | head -n1)"
 # uid/gid in fs_config are the *fixture image's* ownership, which is whoever
 # built the fixture (root in a rootful CI job, the runner otherwise) — the point
@@ -477,17 +507,17 @@ FIX_UID="$(stat -c %u "$FS/system/bin/init")"
 FIX_GID="$(stat -c %g "$FS/system/bin/init")"
 if [ -n "$FSC" ]; then
   # mode may be written 755 or 0755: both are the same octal to make_ext4fs
-  if grep -q "^bin/init $FIX_UID $FIX_GID 0*755" "$FSC"; then
-    pass "fs_config: bin/init $FIX_UID $FIX_GID 755 (ownership from the image)"
+  if grep -q "^/system/bin/init $FIX_UID $FIX_GID 0*755" "$FSC"; then
+    pass "fs_config: /system/bin/init $FIX_UID $FIX_GID 755 (ownership from the image)"
   else
-    fail "fs_config has no 'bin/init $FIX_UID $FIX_GID 755' entry: $(grep -m3 'init' "$FSC" || true)"
+    fail "fs_config has no '/system/bin/init $FIX_UID $FIX_GID 755' entry: $(grep -m3 'init' "$FSC" || true)"
   fi
-  if grep -q "^system/bin/init" "$FSC"; then
-    fail "fs_config uses a system/ prefix (inert: make_ext4fs bsearches exact paths)"
+  if grep -Eq "^/init [0-9]+ [0-9]+ 0*777" "$FSC"; then
+    pass "fs_config covers the root layer (/init as a symlink, 777)"
   else
-    pass "fs_config has no system/ prefixed entries"
+    fail "fs_config misses the root layer (/init): $(grep -m3 '^/init' "$FSC" || true)"
   fi
-  if grep -q "^system_ext/priv-app/SystemUI/SystemUI.apk $FIX_UID $FIX_GID" "$FSC"; then
+  if grep -q "^/system/system_ext/priv-app/SystemUI/SystemUI.apk $FIX_UID $FIX_GID" "$FSC"; then
     pass "fs_config covers system_ext content"
   else
     fail "fs_config misses system_ext content"
@@ -542,7 +572,7 @@ else
   # non-root run must fail for that reason and no other.
   elif grep -q "lack a security.selinux label" "$WORK/verify.log"; then
     pass "verify failed only on labeling (unprivileged run)"
-    if grep -Eq "build.prop missing|init.rc missing|/bin/init missing|missing from the image root" "$WORK/verify.log"; then
+    if grep -Eq "build.prop missing|init.rc missing|bin/init missing|missing from the system tree" "$WORK/verify.log"; then
       fail "verify found a real layout problem: $(grep -E 'build.prop|init.rc|bin/init|missing from' "$WORK/verify.log" | head -n3)"
     fi
   else

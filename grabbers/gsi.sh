@@ -429,10 +429,13 @@ _ext4_dump(){ # IMG PATH DESTDIR -> prints the extracted path
 #   User:     0   Group:  2000   Project:     0   Size: 3
 #   Extended attributes:
 #     security.capability (20) = 01 00 00 02 00 20 00 00 ...
-_ext4_meta(){ # IMG TOP TREE -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=0x..]"
-  local img="$1" top="${2#/}" tree="${3:-}" cmds out
+_ext4_meta(){ # IMG TOP TREE -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=0x..][<TAB>context=..]"
+  local img="$1" top="${2#/}" tree="${3:-}" cmds out metapath pending eafile
   cmds="$(mktemp "$WORK/stat.XXXXXX")"
   out="$(mktemp "$WORK/statout.XXXXXX")"
+  metapath="$(mktemp "$WORK/statmeta.XXXXXX")"
+  pending="$(mktemp "$WORK/statpend.XXXXXX")"
+  eafile="$(mktemp "$WORK/statea.XXXXXX")"
   {
     printf 'stat "/%s"\n' "$top"
     if [ -n "$tree" ] && [ -d "$tree" ]; then
@@ -445,11 +448,15 @@ _ext4_meta(){ # IMG TOP TREE -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=
   # a path that vanished between listing and stat is not a reason to lose the
   # rest: the awk only trusts blocks that carry an "Inode:" line
   debugfs -f "$cmds" "$img" >"$out" 2>/dev/null || true
-  awk -v base="/${top}" '
+  # stat prints xattr values only up to ~32 bytes; longer SELinux contexts
+  # (u:object_r:keystore2_key_contexts_file:s0 and friends) show as
+  # "security.selinux (42)" with no value. Those paths go through a second
+  # ea_get pass, whose output carries the full value.
+  awk -v base="/${top}" -v metafile="$metapath" -v pending="$pending" '
     function emit() {
       # no "Inode:" line means stat found nothing; declaring 0:0/0755 for a path
       # the image does not describe would be a fabrication, not a reading
-      if (path == "" || !ok) { path = ""; mode = ""; caps = ""; return }
+      if (path == "" || !ok) { path = ""; mode = ""; caps = ""; ctx = ""; sel = 0; return }
       rel = path
       if (base != "/") {
         if (rel == base) rel = "."
@@ -458,14 +465,15 @@ _ext4_meta(){ # IMG TOP TREE -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=
       } else if (rel == "/") rel = "."
       else rel = substr(rel, 2)
       if (mode == "") mode = "0755"
-      printf "%s\t%s\t%s\t%s%s\n", rel, uid, gid, mode, caps
-      path = ""; mode = ""; caps = ""
+      printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", rel, path, uid, gid, mode, caps, ctx > metafile
+      if (sel) print path > pending
+      path = ""; mode = ""; caps = ""; ctx = ""; sel = 0
     }
     /^debugfs: stat "/ {
       emit()
       p = $0
       sub(/^debugfs: stat "/, "", p); sub(/"$/, "", p)
-      path = p; uid = "0"; gid = "0"; ok = 0
+      path = p; uid = "0"; gid = "0"; ok = 0; sel = 0
       next
     }
     /^Inode: / { ok = 1; for (i = 1; i < NF; i++) if ($i == "Mode:") { mode = $(i + 1); break } next }
@@ -475,14 +483,57 @@ _ext4_meta(){ # IMG TOP TREE -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=
       if (NF >= 15) {
         lo = $11 $10 $9 $8
         hi = $19 $18 $17 $16
-        if (hi == "" || hi == "00000000") caps = "\tcapabilities=0x" lo
-        else caps = "\tcapabilities=0x" hi lo
+        if (hi == "" || hi == "00000000") caps = "capabilities=0x" lo
+        else caps = "capabilities=0x" hi lo
+      }
+      next
+    }
+    /security\.selinux \(/ {
+      # the image labels every inode; carrying the source label through means
+      # bedrock can relabel the built image exactly as the GSI had it. debugfs
+      # prints the value in quotes, with a literal "\000" suffix when the
+      # source stored a NUL terminator; long values are omitted entirely.
+      v = $0
+      if (v ~ /= "/) {
+        sub(/^[^"]*"/, "", v); sub(/"$/, "", v); sub(/\\000$/, "", v)
+        if (v != "") ctx = v
+      } else {
+        sel = 1
       }
       next
     }
     END { emit() }
   ' "$out"
-  rm -f "$cmds" "$out"
+  if [ -s "$pending" ]; then
+    {
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        printf 'ea_get "%s" security.selinux\n' "$p"
+      done < "$pending"
+    } > "$cmds"
+    debugfs -f "$cmds" "$img" >"$out" 2>/dev/null || true
+    awk '
+      /^debugfs: ea_get "/ { p = $0; sub(/^debugfs: ea_get "/, "", p); sub(/".*/, "", p); next }
+      /^security\.selinux \([0-9]+\)[ \t]*=[ \t]*"/ {
+        v = $0
+        sub(/^[^"]*"/, "", v); sub(/"$/, "", v); sub(/\\000$/, "", v)
+        printf "%s\t%s\n", p, v
+      }
+    ' "$out" > "$eafile"
+  fi
+  # stitch the two passes together and emit the declared lines. FILENAME
+  # comparison, not NR==FNR: the ea_get pass may legitimately produce nothing,
+  # and an empty first file would swallow the second into the lookup table.
+  awk -v base="/${top}" -v eaf="$eafile" '
+    BEGIN { FS = "\t"; OFS = "\t" }
+    FILENAME == eaf { ea[$1] = $2; next }
+    {
+      rel = $1; uid = $3; gid = $4; mode = $5; caps = $6; ctx = $7
+      if (ctx == "" && ($2 in ea)) ctx = ea[$2]
+      printf "%s\t%s\t%s\t%s\t%s%s\n", rel, uid, gid, mode, caps, (ctx != "" ? "\tcontext=" ctx : "")
+    }
+  ' "$eafile" "$metapath"
+  rm -f "$cmds" "$out" "$metapath" "$pending" "$eafile"
 }
 
 # erofs tools, for the record: fsck.erofs has never grown a --path option — it
@@ -681,11 +732,24 @@ _fs_dump_cached(){ # BASE PATH DESTDIR MODE -> prints the landed path
   landed="$(_fs_dump_direct "$base" "$p" "$stage" "$mode")" \
     || { rm -rf "$stage"; return 1; }
   if [ ! -e "$landed" ] && [ ! -L "$landed" ]; then rm -rf "$stage"; return 1; fi
+  _ensure_movable "$landed"
   rm -rf "$obj" "$obj.complete"
   mv -f "$landed" "$obj" || { rm -rf "$stage"; return 1; }
   : > "$obj.complete"
   rm -rf "$stage"
   _dump_cache_out "$obj" "$p" "$dest" "$mode"
+}
+
+# A dump that lands as a read-only directory (the source image carries 0555
+# dirs) cannot be renamed on some filesystems — rename can require write access
+# to the directory itself. Every dumped object is bedrock's own copy whose exact
+# mode travels in $GRAB_META (re-applied from fs_config at image build), so
+# making the copy user-writable before it is moved costs nothing and keeps the
+# pipeline working everywhere.
+_ensure_movable(){ # LANDED_PATH
+  if [ -d "$1" ] && [ ! -L "$1" ]; then
+    find "$1" -type d -exec chmod u+w {} + 2>/dev/null || true
+  fi
 }
 
 fs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
@@ -703,14 +767,19 @@ fs_dump(){ # BASE PATH DESTDIR -> prints the extracted path
   esac
 }
 
-fs_meta(){ # BASE PATH [TREE] -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=0x..]"
+fs_meta(){ # BASE PATH [TREE] -> "rel<TAB>uid<TAB>gid<TAB>mode[<TAB>capabilities=0x..][<TAB>context=..]"
   local base="$1" p="${2#/}" tree="${3:-}" ck cd
   [ -n "$p" ] || p=""
   # one process per image, but several packages grab overlapping subtrees of the
   # same image, so the answer is cached by image + path. The cache lives in
   # this source's entry ($CACHE_DIR/meta), so it shares the entry's lifecycle:
   # kept for the whole build, dropped with it afterwards unless --cache.
-  ck="$(printf '%s|%s|%s' "$CACHE_KEY" "$base" "$p" | sha256sum | awk '{print $1}')"
+  # Include/exclude are part of the key: _fs_meta_uncached stats the *pruned*
+  # tree (section 8 passes $NEW), so two grabs of one subtree with different
+  # filters must not share an answer — otherwise the first grab's filter decides
+  # what every later grab of that subtree gets to declare.
+  ck="$(printf '%s|%s|%s|%s|%s' "$CACHE_KEY" "$base" "$p" "$GRAB_INCLUDE" "$GRAB_EXCLUDE" \
+        | sha256sum | awk '{print $1}')"
   cd="$CACHE_DIR/meta"
   mkdir -p "$cd"
   if [ -s "$cd/$ck.tsv" ]; then cat "$cd/$ck.tsv"; return 0; fi
@@ -786,6 +855,84 @@ SYSTEM_DEVICE_ROOT=0
 if [ -n "${RAWFILE[system]:-}" ] && fs_isdir system "system"; then
   SYSTEM_DEVICE_ROOT=1
   say "system.img is a device-root image: /system paths resolve under system/ inside the image"
+fi
+
+# --------------------------------- 5b. root-layer grabs (device-root sources)
+# GRAB_MODE=root grabs the image-root layer that surrounds the system tree on a
+# device-root image: the compatibility symlinks (bin -> /system/bin, etc ->
+# /system/etc, init -> /system/bin/init, ...), the mount-point directories
+# (apex, linkerconfig, odm, ...) and the root files (init.environ.rc). Without
+# it a composed image is content-at-root: no /init for the boot chain to exec,
+# no /system/... paths after first-stage init pivots — an unbootable image.
+# On a system-as-root source (image root IS /system) there is no separate layer;
+# an optional root grab then matches nothing and the build stays content-at-root.
+if [ "$GRAB_MODE" = "root" ]; then
+  if [ "$SYSTEM_DEVICE_ROOT" != 1 ]; then
+    if [ "$ARG_OPTIONAL" = "true" ]; then
+      say "optional root grab: source image has no device-root layer (its image root is /system); skipping"
+      exit 0
+    fi
+    die "root grab on a system-as-root source image: the image root is the /system content, there is no separate root layer"
+  fi
+  ROOT_TMP="$WORK/root.$$"
+  mkdir -p "$ROOT_TMP"
+  # list the image root. Android root-entry names contain no spaces; the awk
+  # joins fields 9.. anyway, and . / .. / the system tree itself are excluded.
+  ROOT_ENTRIES=""
+  case "${IBACKEND[system]}" in
+    mount) mount_image system || die "could not mount system.img"
+           ROOT_ENTRIES="$( cd "${MOUNTED[system]}" && ls -A | grep -vx 'system' || true )" ;;
+    *)
+      case "${KIND[system]}" in
+        ext4)  ROOT_ENTRIES="$(_dbgfs "${RAWFILE[system]}" 'ls -l "/"' 2>/dev/null \
+                 | awk 'NF >= 9 && $9 != "." && $9 != ".." && $9 != "system" { name = $9; for (i = 10; i <= NF; i++) name = name " " $i; print name }' \
+                 | LC_ALL=C sort -u || true)" ;;
+        erofs) ROOT_ENTRIES="$( t="$(_erofs_full_tree system)" && cd "$t" && ls -A | grep -vx 'system' || true )" ;;
+      esac ;;
+  esac
+  n=0
+  for e in $ROOT_ENTRIES; do
+    landed="$(fs_dump system "/$e" "$ROOT_TMP")" || die "could not extract image-root entry /$e from system.img"
+    [ -e "$landed" ] || [ -L "$landed" ] || continue
+    _ensure_movable "$landed"
+    mkdir -p "$OUT"
+    rm -rf "$OUT/$e"
+    mv -f "$landed" "$OUT/$e"
+    n=$((n + 1))
+  done
+  rm -rf "$ROOT_TMP"
+  if [ "$n" = 0 ]; then
+    if [ "$ARG_OPTIONAL" = "true" ]; then
+      say "optional root grab: image root carried no grabbable entries; skipping"
+      exit 0
+    fi
+    die "root grab produced nothing (image root has no entries beside system/)"
+  fi
+  # report the layout + per-entry metadata so bedrock composes a device-root
+  # image with the source's ownership/modes/labels. #-lines are comments to
+  # bedrock's meta parser, so older versions simply ignore the marker.
+  if [ -n "$GRAB_META" ]; then
+    printf '# bedrock-output: /\n' > "$GRAB_META" || true
+    printf '# bedrock-image-layout: device-root\n' >> "$GRAB_META" || true
+    case "${IBACKEND[system]}" in
+      mount) meta="$( cd "${MOUNTED[system]}" && find . -mindepth 1 -name system -prune -o -printf '%P\t%U\t%G\t%m\n' 2>/dev/null || true )" ;;
+      *)     meta="$(fs_meta system "/" "$OUT" 2>/dev/null || true)" ;;
+    esac
+    #
+    if [ -n "$meta" ]; then
+      while IFS=$'\t' read -r mrel muid mgid mmode mrest; do
+        [ -n "${mmode:-}" ] || continue
+        case "$mrel" in
+          .|"") target="$OUT" ;;
+          *)    target="$OUT/$mrel" ;;
+        esac
+        [ -e "$target" ] || [ -L "$target" ] || continue
+        printf '%s %s %s %s%s\n' "$mrel" "$muid" "$mgid" "$mmode" "${mrest:+ $mrest}" >> "$GRAB_META"
+      done <<< "$meta"
+      say "grabbed image-root layer: $n entr(ies), metadata declared"
+    fi
+  fi
+  exit 0
 fi
 
 resolve_candidates(){
@@ -1052,17 +1199,17 @@ if [ -n "$GRAB_META" ]; then
   # only paths that survived include/exclude are worth declaring
   if [ -n "$meta" ]; then
     kept=0
-    while IFS=$'\t' read -r mrel muid mgid mmode mcaps; do
+    while IFS=$'\t' read -r mrel muid mgid mmode mrest; do
       [ -n "${mmode:-}" ] || continue
       case "$mrel" in
         .) target="$OUT_PATH" ;;
         *) target="$OUT_PATH/$mrel" ;;
       esac
       [ -e "$target" ] || [ -L "$target" ] || continue
-      printf '%s %s %s %s%s\n' "$mrel" "$muid" "$mgid" "$mmode" "${mcaps:+ $mcaps}" >> "$GRAB_META"
+      printf '%s %s %s %s%s\n' "$mrel" "$muid" "$mgid" "$mmode" "${mrest:+ $mrest}" >> "$GRAB_META"
       kept=$((kept + 1))
     done <<< "$meta"
-    [ "$kept" -gt 0 ] && say "declared ownership for $kept path(s) from the image"
+    [ "$kept" -gt 0 ] && say "declared ownership/labels for $kept path(s) from the image"
   fi
 fi
 

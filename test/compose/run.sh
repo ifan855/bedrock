@@ -384,15 +384,15 @@ else
   fail "build after cleanup failed"; show "$WORK/build.log"
 fi
 FSC="$(last_tree)/fs_config"
-if [ -f "$FSC" ] && grep -q "^bin/init 0 2000 755" "$FSC"; then
+if [ -f "$FSC" ] && grep -q "^/bin/init 0 2000 755" "$FSC"; then
   pass "grabber-declared ownership survives an unprivileged build"
 else
-  fail "expected bin/init at 0:2000: $(grep -m1 '^bin/init' "$FSC" 2>/dev/null)"
+  fail "expected bin/init at 0:2000: $(grep -m1 "^/bin/init" "$FSC" 2>/dev/null)"
 fi
-if [ -f "$FSC" ] && grep -q "^bin/sh 0 0 700" "$FSC"; then
+if [ -f "$FSC" ] && grep -q "^/bin/sh 0 0 700" "$FSC"; then
   pass "undeclared paths still fall back to 0:0"
 else
-  fail "expected bin/sh at 0:0: $(grep -m1 '^bin/sh' "$FSC" 2>/dev/null)"
+  fail "expected bin/sh at 0:0: $(grep -m1 "^/bin/sh" "$FSC" 2>/dev/null)"
 fi
 if jq -e '.fs_config.declared_by_grabber == 1' "$WORK/out/system.img.bedrock-meta.json" >/dev/null 2>&1; then
   pass "metadata records how much ownership came from the grabber"
@@ -406,10 +406,10 @@ else
 fi
 if BEDROCK_TRUST_STAGING_OWNERSHIP=1 bash -c "sleep 1; bash '$BEDROCK' build -o '$WORK/out/system.img'" >"$WORK/b4.log" 2>&1; then
   FSC="$(last_tree)/fs_config"
-  if grep -q "^bin/sh $(id -u) $(id -g) 700" "$FSC"; then
+  if grep -q "^/bin/sh $(id -u) $(id -g) 700" "$FSC"; then
     pass "trusted build reads ownership from the staging tree"
   else
-    fail "trusted build did not use real ownership: $(grep -m1 '^bin/sh' "$FSC")"
+    fail "trusted build did not use real ownership: $(grep -m1 "^/bin/sh" "$FSC")"
   fi
 else
   fail "trusted-ownership build failed"; show "$WORK/b4.log"
@@ -546,7 +546,7 @@ else
 fi
 if [ -d "$TREE/system/etc/bedrock/grabbers" ]; then pass "grabbers dir seeded regardless"; else fail "grabbers dir missing"; fi
 FSC="$(last_tree)/fs_config"
-if grep -q "^etc/bedrock/world " "$FSC" && grep -q "^bin/bedrock-init.sh " "$FSC"; then
+if grep -q "^/etc/bedrock/world " "$FSC" && grep -q "^/bin/bedrock-init.sh " "$FSC"; then
   pass "seeded configuration is labeled/fs_configged (seeded before labeling)"
 else
   fail "seeded configuration missing from fs_config: $(grep -E 'bedrock' "$FSC" 2>/dev/null | head -n5)"

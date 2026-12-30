@@ -2087,6 +2087,10 @@ cmd_build(){
   _plan_to_json
 
   local TS S TREE DIV DATAAPPS SYS_PRODUCED=0 LIVE_ONLY=0 live_rows='[]' INSTALLED_WORLD
+  # partition layout of the composed image, decided by what the source carries:
+  # a root-layer grab on a device-root GSI reports "device-root" (see gsi.sh
+  # section 5b) and the build mirrors it; anything else composes content-at-root.
+  local _IMG_LAYOUT="system-as-root"
   TS="$(date +%Y%m%d-%H%M%S)"
   S="$BEDROCK_STAGING/build-$TS"
   TREE="$S/tree"; DIV="$S/diverted"; DATAAPPS="$S/data-apps"
@@ -2191,8 +2195,12 @@ cmd_build(){
       esac
 
       # ---- host-system fast path
+      # Not for root-layer grabs: the host's live root (mounted /apex, tmpfs
+      # /dev, generated /linkerconfig) is not the image's root layer, and a
+      # mode=root grab resolved against the host root would tar the whole
+      # filesystem. The grabber reads the layer from the source image instead.
       local host_done=0 hostsrc=""
-      if [ "$srckind" = "gsi" ] && [ -z "$gsi_url" ] && [ -n "$HOST_ROOT" ] && [ -n "$HOST_FW" ] \
+      if [ "$gmode" != "root" ] && [ "$srckind" = "gsi" ] && [ -z "$gsi_url" ] && [ -n "$HOST_ROOT" ] && [ -n "$HOST_FW" ] \
          && [ "$(printf '%s' "$pkgver" | cut -d. -f1)" = "$(printf '%s' "$HOST_FW" | cut -d. -f1)" ]; then
         hostsrc="$(_host_resolve "$HOST_ROOT" "$gfrom")"
         if [ -n "$hostsrc" ]; then
@@ -2258,6 +2266,13 @@ cmd_build(){
                 */../*|*/..) ;;
                 *) [ -e "$OUTDIR$_adjout" ] && EFTO="$_adjout" ;;
               esac ;;
+        esac
+      fi
+      # a root-layer grab reports the source's partition layout; the composed
+      # image mirrors it (a device-root GSI must compose a device-root image)
+      if [ -f "$GRABMETA/$pkgname@$pkgver.g$j" ]; then
+        case "$(sed -n 's/^# bedrock-image-layout:[[:space:]]*//p' "$GRABMETA/$pkgname@$pkgver.g$j" | head -n 1)" in
+          device-root) _IMG_LAYOUT="device-root" ;;
         esac
       fi
 
@@ -2372,9 +2387,11 @@ cmd_build(){
   fi
 
   # ownership a grabber declared for its own output (beats stat, which is the
-  # build user's uid when the build is unprivileged)
-  local declared_fs="$BEDROCK_TMP/declared_fs.tsv"
+  # build user's uid when the build is unprivileged), plus the source image's
+  # own SELinux labels, declared per path
+  local declared_fs="$BEDROCK_TMP/declared_fs.tsv" declared_ctx="$BEDROCK_TMP/declared_ctx.tsv"
   _declared_fs_config "$GRABMETA" "$declared_fs"
+  _declared_contexts "$GRABMETA" "$declared_ctx"
 
   # ---- identity / signing / priv-app whitelists / sepolicy fragments
   # These run before labelling so the files they add or change are labeled like
@@ -2416,15 +2433,39 @@ cmd_build(){
   _seed_image_state "$TREE" "$plan_sys_sig" "$INSTALLED_WORLD"
 
   # ---- labeling + fs_config
+  # The image mirrors the SOURCE's partition layout: a device-root source GSI
+  # (what Google has shipped since Android 13) composes a device-root image —
+  # the staging tree root IS the partition, with the grabbed root layer (init
+  # and the compat symlinks) beside the real tree under system/. A legacy
+  # system-as-root source composes content-at-root as before. The layout flag
+  # is set by the root-layer grab when the source image carries that layer.
   local fsconfig="$S/fs_config"
-  _label_and_fsconfig "$TREE" "$fsconfig"
+  _label_and_fsconfig "$TREE" "$fsconfig" "${_IMG_LAYOUT:-system-as-root}"
 
   # ---- assemble the image
-  local img="$S/system.img" ctx
-  ctx="$TREE/system/etc/selinux/plat_file_contexts"
-  [ -f "$ctx" ] || ctx=""
-  _build_image "$TREE/system" "$img" "$fmt" "$fsconfig" "$ctx" "$sparse"
+  local img="$S/system.img" ctx imgsrc
+  # hand the builder the image's own merged context files (plat + system_ext +
+  # product) — consulting only plat is how a boot loop starts
+  ctx="$BEDROCK_TMP/merged_file_contexts"
+  : > "$ctx"
+  while IFS= read -r _ctxf; do
+    [ -n "$_ctxf" ] && cat "$_ctxf" >> "$ctx"
+  done < <(_fs_context_files "$TREE")
+  [ -s "$ctx" ] || ctx=""
+  if [ "${_IMG_LAYOUT:-system-as-root}" = "device-root" ]; then
+    imgsrc="$TREE"
+  else
+    imgsrc="$TREE/system"
+  fi
+  _build_image "$imgsrc" "$img" "$fmt" "$fsconfig" "$ctx" "$sparse"
   [ -s "$img" ] || die "image builder produced nothing"
+  if [ "$_BUILT_FORMAT" = "ext4" ]; then
+    # authoritative labeling: the grabber-declared labels from the source image,
+    # then the image's own file_contexts for what bedrock added. mkfs.erofs and
+    # make_ext4fs labeled from $ctx already; the mke2fs path needs this pass.
+    _label_image "$img" "${_IMG_LAYOUT:-system-as-root}" "$TREE" "$fsconfig" "$declared_ctx" \
+      || die "image labeling failed"
+  fi
 
   # ---- metadata + artifacts
   local sha
@@ -2440,6 +2481,7 @@ cmd_build(){
   local meta="$S/system.img.bedrock-meta.json"
   jq -n --arg id "$TS" --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
      --arg sha "$sha" --arg fmt "$_BUILT_FORMAT" --arg fw "${R_FW:-none}" \
+     --arg layout "${_IMG_LAYOUT:-system-as-root}" \
      --argjson data_apps "$data_apps" --argjson plan "$(jq -c '.' "$BEDROCK_TMP/plan.json")" \
      --arg world "$(cat "$BEDROCK_WORLD")" \
      --arg installed_world "$(cat "$INSTALLED_WORLD" 2>/dev/null || printf '{"schema":1,"packages":{}}')" \
@@ -2450,7 +2492,7 @@ cmd_build(){
      --argjson fsc_caps "${_FSC_CAPS:-0}" --argjson fsc_declared "${_FSC_DECLARED:-0}" \
      --arg builder_version "$BEDROCK_VERSION" \
      '{build_id: $id, created: $created, image: "system.img", image_sha256: $sha,
-       format: $fmt, android_version: $fw, data_apps: $data_apps,
+       format: $fmt, android_version: $fw, layout: $layout, data_apps: $data_apps,
        builder_version: $builder_version,
        identity: $identity, signing: $signing, privapp: $privapp,
        fs_config: {entries: $fsc_entries, sha256: $fsc_sha,
@@ -2558,53 +2600,86 @@ _fs_context_files(){ # TREE -> newline list of context files present in the imag
 # ends up owned by the build user. The grabber is the only party that sees the
 # source's real metadata, so it may hand it to bedrock instead of losing it.
 # Contract ($GRAB_META, one line per produced path):
-#   <path> <uid> <gid> <mode> [capabilities=0x..]
+#   <path> <uid> <gid> <mode> [capabilities=0x..] [context=<selinux label>]
 # <path> is relative to the grab's destination ("." = the destination itself).
-_grab_meta_note(){ # PKG DEST METAFILE -> "pkg<TAB>treepath<TAB>uid<TAB>gid<TAB>mode<TAB>caps"
-  local pkg="$1" dest="$2" mf="$3" trel rel uid gid mode caps
+# A root-layer grab reports destination "/" and tree-root-relative paths.
+_grab_meta_note(){ # PKG DEST METAFILE -> "pkg<TAB>treepath<TAB>uid<TAB>gid<TAB>mode<TAB>caps<TAB>ctx"
+  local pkg="$1" dest="$2" mf="$3" trel rel uid gid mode caps ctx
   # the staging tree is laid out exactly like the image's /system content, so
-  # a grab destination "/system/bin" is the tree path "system/bin"
+  # a grab destination "/system/bin" is the tree path "system/bin"; a root-layer
+  # grab's destination "/" is the tree root itself
   trel="${dest#/}"
   trel="${trel%/}"
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%%#*}"
     [ -n "${line//[[:space:]]/}" ] || continue
-    read -r rel uid gid mode caps <<< "$line"
+    read -r rel uid gid mode caps ctx <<< "$line"
     case "$rel" in
-      .|"") wp="$trel" ;;
-      *)    wp="$trel/${rel#/}" ;;
+      .|"") wp="${trel:-.}" ;;   # the destination itself; "." = the partition root (root-layer grab)
+      *)    wp="${trel:+$trel/}${rel#/}" ;;
     esac
+    [ -n "$wp" ] || wp="."
     if ! [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ && "$mode" =~ ^[0-7]{1,4}$ ]]; then
-      warn "grabber metadata for $pkg: bad line '$line' (want: path uid gid mode [capabilities=0x..])"
+      warn "grabber metadata for $pkg: bad line '$line' (want: path uid gid mode [capabilities=0x..] [context=..])"
       continue
     fi
     case "${caps:-}" in
       "") ;;
       capabilities=0x*|capabilities=0X*) caps="capabilities=${caps#capabilities=}" ;;
+      context=*)
+        # no capabilities on this line: the fifth token is the context
+        ctx="${caps#context=}"; caps="" ;;
       *) warn "grabber metadata for $pkg: ignoring capability field '$caps' (want capabilities=0x..)"; caps="" ;;
     esac
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$wp" "$uid" "$gid" "$mode" "$caps"
+    case "${ctx:-}" in
+      "") ;;
+      context=*) ctx="${ctx#context=}" ;;
+      *) ;;   # bare value: already stripped by the caps handoff above
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$wp" "$uid" "$gid" "$mode" "$caps" "$ctx"
   done < "$mf"
   return 0
 }
 
 # Only the package that actually owns a path may describe it: a file another
-# package overrode would otherwise keep the loser's uid/gid.
+# package overrode would otherwise keep the loser's uid/gid. The TSV carries
+# empty fields (a path with no capabilities), and bash read collapses
+# consecutive IFS-whitespace, silently shifting columns — so awk splits the
+# TSV and re-joins it on \x1f, which read preserves empties of.
 _declared_fs_config(){ # GRABMETA_DIR OUT
   local gm="$1" out="$2" pkg tpath uid gid mode caps
   : > "$out"
   [ -f "$gm/declared.tsv" ] || return 0
-  while IFS=$'\t' read -r pkg tpath uid gid mode caps; do
+  while IFS=$'\x1f' read -r pkg tpath uid gid mode caps _; do
     [ -n "$tpath" ] || continue
+    [ "$tpath" != "." ] || continue   # the partition root is labeled, not fs_config'd
     [ "${PKG_OWNER[$tpath]:-}" = "$pkg" ] || continue
     printf '%s %s %s %s%s\n' "$tpath" "$uid" "$gid" "$mode" \
       "${caps:+ $caps}" >> "$out"
-  done < "$gm/declared.tsv"
+  done < <(awk -F'\t' '{ OFS="\x1f"; print $1, $2, $3, $4, $5, $6, $7 }' "$gm/declared.tsv")
   return 0
 }
 
-_label_and_fsconfig(){ # TREE FS_CONFIG_OUT
-  local tree="$1" fsc="$2" f rel label uid gid mode caps imgpath decl decl_caps
+# The source image's own SELinux labels, as declared by the grabber that read
+# them out of the image. Applied verbatim to the built image after mkfs, so the
+# composed image is labeled exactly like the GSI it was sliced from — no host
+# matchpathcon, no privilege needed.
+_declared_contexts(){ # GRABMETA_DIR OUT
+  local gm="$1" out="$2" pkg tpath uid gid mode caps ctx
+  : > "$out"
+  [ -f "$gm/declared.tsv" ] || return 0
+  while IFS=$'\x1f' read -r pkg tpath uid gid mode caps ctx _; do
+    [ -n "$tpath" ] || continue
+    [ -n "$ctx" ] || continue
+    [ "${PKG_OWNER[$tpath]:-}" = "$pkg" ] || continue
+    printf '%s\t%s\n' "$tpath" "$ctx" >> "$out"
+  done < <(awk -F'\t' '{ OFS="\x1f"; print $1, $2, $3, $4, $5, $6, $7 }' "$gm/declared.tsv")
+  return 0
+}
+
+_label_and_fsconfig(){ # TREE FS_CONFIG_OUT LAYOUT("device-root"|"system-as-root")
+  local tree="$1" fsc="$2" layout="${3:-system-as-root}"
+  local f rel label uid gid mode caps imgpath decl decl_caps
   : > "$fsc"
   local have_getfattr=0 have_setfattr=0 have_matchpathcon=0
   command -v getfattr >/dev/null 2>&1 && have_getfattr=1 || true
@@ -2640,9 +2715,16 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
     [ -n "$f" ] || continue
     rel="${f#"$tree"/}"
     decl="${DECL[$rel]:-}"
-    # fs_config paths are relative to the *image* root, and the image root is
-    # the content of tree/system — so "tree/system/bin/init" is "bin/init".
-    rel="${rel#system/}"
+    # fs_config paths are absolute, relative to the partition. On a device-root
+    # build the partition root is the staging tree root, so "tree/system/bin/init"
+    # is "/system/bin/init" and the root layer ("tree/init") is "/init". On the
+    # legacy content-at-root layout the image root is the content of tree/system,
+    # so the system/ prefix is stripped ("bin/init" -> "/bin/init").
+    if [ "$layout" = "device-root" ]; then
+      rel="/$rel"
+    else
+      rel="/${rel#system/}"
+    fi
     uid=0; gid=0; mode=""; caps=""
     if [ -n "$decl" ]; then
       # declared by the grabber that produced this path: it saw the source, so
@@ -2677,8 +2759,14 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT
       if [ "$have_setfattr" = 0 ]; then
         unlabeled=$((unlabeled + 1)); continue
       fi
-      # image-root path with /system prefix, matching GSI file_contexts entries
-      imgpath="/system/$rel"
+      # the path as the device sees it at runtime, matching GSI file_contexts
+      # entries: /system/... on both layouts (the partition is /system when the
+      # image is content-at-root, and a real directory inside a device-root image)
+      if [ "$layout" = "device-root" ]; then
+        imgpath="$rel"
+      else
+        imgpath="/system${rel#/}"
+      fi
       label=""
       if [ -n "$ctxfile" ]; then
         # no rule is an expected outcome (handled below: count it and use
@@ -3368,16 +3456,74 @@ _apply_sepolicy(){ # TREE BASEREPO -> 0 ok, 2 refused
 }
 
 # ----------------------------------------------------------- image assembly
+# "capabilities=0x.." -> setcap's textual form ("cap_net_bind_service,cap_net_raw=ep").
+# Android's fs_config stores the *permitted* set and marks it effective, which
+# is exactly what setcap's =ep does. Names instead of numbers because setcap
+# only accepts named capabilities.
+_CAP_NAMES=(cap_chown cap_dac_override cap_dac_read_search cap_fowner cap_fsetid cap_kill cap_setgid cap_setuid cap_setpcap cap_linux_immutable cap_net_bind_service cap_net_broadcast cap_net_admin cap_net_raw cap_ipc_lock cap_ipc_owner cap_sys_module cap_sys_rawio cap_sys_chroot cap_sys_ptrace cap_sys_pacct cap_sys_admin cap_sys_boot cap_sys_nice cap_sys_resource cap_sys_time cap_sys_tty_config cap_mknod cap_lease cap_audit_write cap_audit_control cap_setfcap cap_mac_override cap_mac_admin cap_syslog cap_wake_alarm cap_block_suspend cap_audit_read cap_perfmon cap_bpf cap_checkpoint_restore)
+_cap_to_text(){ # HEXMASK -> "cap_a,cap_b=ep" ("" when empty or unrepresentable)
+  local mask="$1" out="" i bit
+  [ -n "$mask" ] || return 0
+  mask="${mask#0x}"; mask="${mask#0X}"
+  [[ "$mask" =~ ^[0-9a-fA-F]+$ ]] || return 0
+  for i in "${!_CAP_NAMES[@]}"; do
+    bit=$(( 1 << i ))
+    if (( ( mask & bit ) != 0 )); then
+      out+="${out:+,}${_CAP_NAMES[$i]}"
+    fi
+  done
+  # bits beyond the named table (>= 41) would be silently dropped; say so
+  if (( mask >= (1 << ${#_CAP_NAMES[@]}) )); then
+    printf 'cap_mask_0x%s=ep' "$mask" 2>/dev/null || return 1
+    return 0
+  fi
+  [ -n "$out" ] && printf '%s=ep' "$out"
+  return 0
+}
+
 _apply_fs_config_to_tree(){ # FSC ROOT — runs *inside* fakeroot for the mke2fs path
-  local fsc="$1" root="$2" path uid gid mode rest
+  local fsc="$1" root="$2" path uid gid mode rest capstext
+  local have_setcap=0
+  command -v setcap >/dev/null 2>&1 && have_setcap=1 || true
   [ -f "$fsc" ] || return 0
   while read -r path uid gid mode rest; do
     [ -n "$path" ] || continue
     case "$path" in \#*) continue ;; esac
-    [ -e "$root/$path" ] || [ -L "$root/$path" ] || continue
+    # fs_config paths are absolute (partition-relative); the staging tree is
+    # the partition content, so strip the leading slash
+    path="${path#/}"
+    [ -n "$path" ] && { [ -e "$root/$path" ] || [ -L "$root/$path" ]; } || continue
     chown -h "$uid:$gid" "$root/$path" 2>/dev/null || true
-    chmod "$mode" "$root/$path" 2>/dev/null || true
+    # chmod on a symlink would follow it; symlinks carry no mode in the image
+    # (fs_config records 777 for them, which is what the fs reports anyway)
+    [ -L "$root/$path" ] || chmod "$mode" "$root/$path" 2>/dev/null || true
+    if [ -n "$rest" ] && [ "$have_setcap" = 1 ] && [ ! -L "$root/$path" ] && [ -f "$root/$path" ]; then
+      capstext="$(_cap_to_text "${rest#capabilities=}")"
+      [ -n "$capstext" ] && setcap "$capstext" "$root/$path" 2>/dev/null || true
+    fi
   done < "$fsc"
+}
+
+# e2fsprogs >= 1.47 enables orphan_file + metadata_csum_seed by default.
+# orphan_file needs a kernel >= 5.15 to mount — a Treble device on 4.14/4.19/5.10
+# cannot mount such an image at all. Probe once: when the installed mke2fs knows
+# the features, disable them explicitly; older mke2fs rejects unknown -O entries,
+# so never pass them blindly.
+_mke2fs_dedup_flags(){ # -> prints mke2fs -O flags or ""
+  # a: e2fsprogs >= 1.47 enables orphan_file + metadata_csum_seed by default.
+  #    orphan_file needs a kernel >= 5.15 to mount — a Treble device on
+  #    4.14/4.19/5.10 cannot mount such an image at all. Probe, never guess:
+  #    older mke2fs rejects unknown -O entries outright.
+  local probe
+  probe="$(mktemp -d)/probe.img"
+  if mke2fs -q -F -t ext4 -b 1024 -O '^orphan_file,^metadata_csum_seed' "$probe" 1024 >/dev/null 2>&1; then
+    printf '%s' '-O ^orphan_file,^metadata_csum_seed'
+  fi
+  rm -rf "$(dirname "$probe")" 2>/dev/null || true
+}
+
+_mke2fs_no_journal(){ # -> "-O ^has_journal" (Android system images carry no journal)
+  printf '%s' '-O ^has_journal'
 }
 
 # mkfs.erofs grows features across releases, and SELinux support is a build
@@ -3391,34 +3537,43 @@ _erofs_supports(){ # FEATURE (e.g. file-contexts) -> 0 when the installed mkfs.e
 }
 
 # Build an ext4 image by populating it straight from the staging tree with the
-# e2fsprogs tool named TOOL (mkfs.ext4 or mke2fs — the same back end). The tree
-# already carries the SELinux xattrs and (under fakeroot) the fs_config
-# ownership/modes bedrock computed, and -d copies them into the image, so the
-# labels survive without a make_ext4fs -S pass.
+# e2fsprogs tool named TOOL (mkfs.ext4 or mke2fs — the same back end).
+#
+# fs_config application (ownership, modes, file capabilities) and the mkfs
+# itself MUST run in ONE fakeroot session: fakeroot's ownership database lives
+# only for the session, so chowns done in a first session would be invisible
+# to a mkfs running in a second one — every inode would land as the build
+# user (or 0:0) instead of the GSI's root:shell etc. The tree's own SELinux
+# xattrs (present only where the host allowed setting them) are copied by -d;
+# the authoritative labels are applied to the image afterwards by _label_image.
 _ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE
   local tool="$1" src="$2" out="$3" fsc="$4" sparse="$5"
-  if [ "${_FSC_CAPS:-0}" -gt 0 ]; then
-    warn "fs_config lists ${_FSC_CAPS} file(s) with capabilities; $tool -d keeps them only as xattrs already present in the staging tree"
-    warn "  (make_ext4fs -C applies them authoritatively, and the GSI grabber preserves them as xattrs): those files keep their capabilities only if the tree already carries them"
-  fi
   # size: content estimate x1.5 + 64 MiB headroom, in 4K blocks
   local size_kb=$(( ($(du -sk "$src" | cut -f1) * 3 / 2) + 65536 ))
   local size_blocks=$(( size_kb / 4 ))
   local helper="$BEDROCK_TMP/apply-fs-config.$$.sh"
+  local dedup
+  dedup="$(_mke2fs_dedup_flags) $(_mke2fs_no_journal)"
   {
     printf '%s\n' '#!/usr/bin/env bash'
-    declare -f _apply_fs_config_to_tree
-    printf 'set -e\n_apply_fs_config_to_tree "$1" "$2"\n'
+    declare -f _apply_fs_config_to_tree _cap_to_text
+    printf '_CAP_NAMES=('
+    printf '"%s" ' "${_CAP_NAMES[@]}"
+    printf ')\n'
+    printf 'set -e\n'
+    if [ -n "$fsc" ] && [ -f "$fsc" ]; then
+      printf '_apply_fs_config_to_tree "%s" "%s"\n' "$fsc" "$src"
+    fi
+    printf '%s -q -F -t ext4 -b 4096 %s -d "%s" "%s.tmp" %s\n' "$tool" "$dedup" "$src" "$out" "$size_blocks"
   } > "$helper"
-  if [ -n "$fsc" ] && [ -f "$fsc" ]; then
-    fakeroot -- bash "$helper" "$fsc" "$src" \
-      || warn "could not apply fs_config ownership/modes to the staging tree"
-  fi
+  fakeroot -- bash "$helper" || die "$tool failed"
   rm -f "$helper"
-  fakeroot -- bash -c "$tool -q -F -t ext4 -b 4096 -d '$src' '${out}.tmp' $size_blocks" \
-    || die "$tool failed"
+  [ -s "${out}.tmp" ] || die "$tool produced an empty image"
   mv -f "${out}.tmp" "$out"
-  [ "$sparse" = 1 ] && say "note: --sparse is only honoured by make_ext4fs; $tool writes a raw image"
+  if [ "$sparse" = 1 ]; then
+    say "note: --sparse is only honoured by make_ext4fs; $tool writes a raw image"
+  fi
+  return 0
 }
 
 _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE]
@@ -3494,6 +3649,104 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE]
   die "no erofs image builder available. Install erofs-utils (mkfs.erofs)."
 }
 
+# ------------------------------------------------------- labeling the image
+# Label every inode of the built ext4 image with debugfs ea_set — no mount, no
+# root, one process. Labels come, in order:
+#   1. what the grabber declared (read straight out of the source image's
+#      inodes: the composed image is labeled exactly like the GSI it was
+#      sliced from), then
+#   2. matchpathcon against the image's own merged file_contexts (for files
+#      bedrock added itself), then
+#   3. the system_file default.
+# This is what makes an unprivileged build bootable on an enforcing device:
+# without it every inode is unlabeled and init cannot even exec itself.
+# The values are written without a trailing NUL byte (debugfs takes the
+# context as a string argument); the kernel and libselinux handle both forms.
+_label_image(){ # IMG LAYOUT TREE FSC DECLCTX
+  local img="$1" layout="$2" tree="$3" fsc="$4" declctx="$5"
+  local -A DCTX=()
+  local p c
+  if [ -f "$declctx" ]; then
+    while IFS=$'\t' read -r p c; do
+      [ -n "$p" ] && [ -n "$c" ] && DCTX["$p"]="$c"
+    done < "$declctx"
+  fi
+  # sparse images (make_ext4fs --sparse) are not debugfs-readable; that path
+  # labels via -S already
+  local magic
+  magic="$(dd if="$img" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+  if [ "$magic" = "3aff26ed" ]; then
+    say "image is sparse (make_ext4fs --sparse): labels came from -S, no debugfs relabeling"
+    return 0
+  fi
+  if ! command -v debugfs >/dev/null 2>&1; then
+    warn "debugfs not found: cannot label the built image"
+    warn "unlabeled images fail to boot on enforcing devices — install e2fsprogs"
+    return 1
+  fi
+  # merged contexts for the matchpathcon fallback
+  local ctxfile="" cf have_matchpathcon=0
+  command -v matchpathcon >/dev/null 2>&1 && have_matchpathcon=1 || true
+  if [ "$have_matchpathcon" = 1 ]; then
+    ctxfile="$BEDROCK_TMP/label-contexts.$$"
+    : > "$ctxfile"
+    while IFS= read -r cf; do
+      [ -n "$cf" ] && cat "$cf" >> "$ctxfile"
+    done < <(_fs_context_files "$tree")
+    [ -s "$ctxfile" ] || { rm -f "$ctxfile"; ctxfile=""; }
+  fi
+  local script="$BEDROCK_TMP/label.$$.debugfs"
+  local labeled=0 defaulted=0
+  {
+    # the partition root itself: rootfs on a device-root image (what the GSI
+    # carries), and declared via the root-layer grab's "." entry
+    if [ "$layout" = "device-root" ]; then
+      c="${DCTX[.]:-u:object_r:rootfs:s0}"
+      printf 'ea_set "/" security.selinux "%s"\n' "$c"
+    fi
+    while read -r p uid gid mode rest; do
+      [ -n "$p" ] || continue
+      case "$p" in \#*) continue ;; esac
+      [ "$p" != "." ] || continue
+      # declared keys are tree-relative ("system/bin/init"); fs_config paths are
+      # partition-relative ("/system/bin/init") — same file, two spellings
+      c="${DCTX[$p]:-}"
+      [ -n "$c" ] || c="${DCTX[${p#/}]:-}"
+      if [ -z "$c" ] && [ -n "$ctxfile" ]; then
+        # the path as the device sees it at runtime: /system/... on both layouts
+        if [ "$layout" = "device-root" ]; then
+          c="$(matchpathcon -n -f "$ctxfile" "$p" 2>/dev/null | awk '{print $2}' || true)"
+        else
+          c="$(matchpathcon -n -f "$ctxfile" "/system${p#/}" 2>/dev/null | awk '{print $2}' || true)"
+        fi
+      fi
+      if [ -z "$c" ]; then
+        c="u:object_r:system_file:s0"
+        defaulted=$((defaulted + 1))
+      fi
+      printf 'ea_set "%s" security.selinux "%s"\n' "$p" "$c"
+      labeled=$((labeled + 1))
+    done < "$fsc"
+  } > "$script"
+  if [ "$labeled" = 0 ]; then
+    rm -f "$script" "$ctxfile"
+    warn "no fs_config entries: nothing to label"
+    return 0
+  fi
+  local out
+  if out="$(debugfs -w -f "$script" "$img" 2>&1)"; then
+    say "labeled $labeled path(s) in the image (debugfs ea_set; $defaulted defaulted to system_file)"
+  else
+    warn "debugfs labeling reported errors:"
+    printf '%s\n' "$out" | grep -v '^debugfs: ' | grep -v '^$' | head -5 >&2 || true
+    warn "an unlabeled image will not boot on an enforcing device"
+    rm -f "$script" "$ctxfile"
+    return 1
+  fi
+  rm -f "$script" "$ctxfile"
+  return 0
+}
+
 # =================================================================== verify
 _MOUNT_TMP=""          # temp raw copy when the image was sparse
 _MOUNT_RO="ext4"       # erofs | ext4, so cleanup knows what it mounted
@@ -3559,9 +3812,23 @@ cmd_verify(){
   fi
   trap '_unmount_image "$mnt"; rm -rf "$mnt" 2>/dev/null; [ -z "${_MOUNT_TMP:-}" ] || rm -f "$_MOUNT_TMP"' EXIT
 
-  # image root: content may sit at / (system-as-root) or under /system (legacy)
-  local ROOTD="$mnt"
-  [ -d "$mnt/system/bin" ] && [ ! -d "$mnt/bin" ] && ROOTD="$mnt/system"
+  # layout: a device-root image (what a device-root GSI composes into) has the
+  # system tree under system/ beside the boot layer (init, compat symlinks,
+  # apex, linkerconfig); a content-at-root image IS the system tree. SYSROOT is
+  # where the system tree lives; ROOTD is what the boot chain sees as the
+  # partition root.
+  local ROOTD="$mnt" SYSROOT="$mnt" DEVROOT=0
+  if [ -d "$mnt/system/bin" ] && [ -e "$mnt/system/bin/init" ]; then
+    DEVROOT=1; SYSROOT="$mnt/system"
+    say "layout: device-root image (system tree under /system, boot layer at the partition root)"
+  elif [ -d "$mnt/system/bin" ]; then
+    SYSROOT="$mnt/system"
+  fi
+  if [ "$DEVROOT" = 1 ]; then
+    [ -e "$mnt/init" ] || [ -L "$mnt/init" ] || { fail=1; warn "layout: /init missing from the partition root (first-stage init has nothing to exec)"; }
+    [ -d "$mnt/apex" ] || warn "layout: no /apex mount point at the partition root (apexd has nowhere to activate modules)"
+    [ -d "$mnt/linkerconfig" ] || warn "layout: no /linkerconfig directory at the partition root (unusual for Android 10+)"
+  fi
 
   local checks=() skipped=()
   local missing=0 f label
@@ -3572,17 +3839,22 @@ cmd_verify(){
   if [ "$have_matchpathcon" = 1 ]; then
     local c
     ctxfile="$(mktemp)"; : > "$ctxfile"
-    for c in "$ROOTD/etc/selinux/plat_file_contexts" \
-             "$ROOTD/system_ext/etc/selinux/system_ext_file_contexts" \
-             "$ROOTD/product/etc/selinux/product_file_contexts"; do
+    for c in "$SYSROOT/etc/selinux/plat_file_contexts" \
+             "$SYSROOT/system_ext/etc/selinux/system_ext_file_contexts" \
+             "$SYSROOT/product/etc/selinux/product_file_contexts"; do
       [ -f "$c" ] && cat "$c" >> "$ctxfile"
     done
     if [ -s "$ctxfile" ]; then
       plist="$(mktemp)"; pout="$(mktemp)"
       while IFS= read -r f; do
         [ -n "$f" ] || continue
-        printf '/system/%s\n' "${f#"$ROOTD"/}"
-      done < <(find "$ROOTD" -mindepth 1 -type f) > "$plist"
+        # the path as the device sees it at runtime: /system/... on both layouts
+        if [ "$DEVROOT" = 1 ]; then
+          printf '%s\n' "${f#"$mnt"}"
+        else
+          printf '/system/%s\n' "${f#"$ROOTD"/}"
+        fi
+      done < <(find "$mnt" -mindepth 1 -type f) > "$plist"
       xargs -a "$plist" -n 150 matchpathcon -n -f "$ctxfile" 2>/dev/null > "$pout" || true
       # matchpathcon prints "<path>\t<context>"
       while IFS=$'\t' read -r f label; do
@@ -3605,12 +3877,16 @@ cmd_verify(){
         if [ "$missing" -le 10 ]; then warn "no SELinux label: ${f#"$mnt"}"; fi
         continue
       fi
-      ipath="/system/${f#"$ROOTD"/}"
+      if [ "$DEVROOT" = 1 ]; then
+        ipath="${f#"$mnt"}"
+      else
+        ipath="/system/${f#"$ROOTD"/}"
+      fi
       if [ -n "${EXPECT[$ipath]:-}" ] && [ "${EXPECT[$ipath]}" != "$got" ]; then
         badlabel=$((badlabel + 1))
         if [ "$badlabel" -le 10 ]; then warn "wrong label: $ipath is $got, the image's file_contexts says ${EXPECT[$ipath]}"; fi
       fi
-    done < <(find "$ROOTD" -mindepth 1 -type f)
+    done < <(find "$mnt" -mindepth 1 -type f)
     if [ "$missing" -gt 0 ]; then fail=1; warn "$missing file(s) lack a security.selinux label"; fi
     if [ "$badlabel" -gt 0 ]; then
       fail=1; warn "$badlabel file(s) carry a label their own file_contexts does not assign"
@@ -3626,25 +3902,25 @@ cmd_verify(){
   # layout: the files the boot chain needs before anything else can run
   local d
   for d in bin etc framework; do
-    if [ ! -e "$ROOTD/$d" ] && [ ! -L "$ROOTD/$d" ]; then
-      fail=1; warn "layout: '$d' missing from the image root"
+    if [ ! -e "$SYSROOT/$d" ] && [ ! -L "$SYSROOT/$d" ]; then
+      fail=1; warn "layout: '$d' missing from the system tree"
     fi
   done
-  [ -e "$ROOTD/bin/init" ] || { fail=1; warn "layout: /bin/init missing"; }
-  [ -d "$ROOTD/etc/selinux" ] || { warn "layout: /etc/selinux missing (unusual)"; }
+  [ -e "$SYSROOT/bin/init" ] || { fail=1; warn "layout: /system/bin/init missing (second-stage init has nothing to exec)"; }
+  [ -d "$SYSROOT/etc/selinux" ] || { warn "layout: /system/etc/selinux missing (unusual)"; }
   # build.prop and init.rc are not optional: without build.prop init has no
   # ro.* properties (zygote never starts), without init.rc every service is gone.
-  if [ ! -s "$ROOTD/build.prop" ] && [ ! -s "$ROOTD/system/build.prop" ] && [ ! -s "$ROOTD/etc/build.prop" ]; then
-    fail=1; warn "bootability: build.prop missing from the image root (no system properties at boot)"
+  if [ ! -s "$SYSROOT/build.prop" ] && [ ! -s "$SYSROOT/etc/build.prop" ]; then
+    fail=1; warn "bootability: build.prop missing from the system tree (no system properties at boot)"
   fi
-  if [ ! -s "$ROOTD/init.rc" ] && [ ! -s "$ROOTD/etc/init/hw/init.rc" ] && [ ! -s "$ROOTD/system/etc/init/hw/init.rc" ]; then
+  if [ ! -s "$SYSROOT/init.rc" ] && [ ! -s "$SYSROOT/etc/init/hw/init.rc" ]; then
     fail=1; warn "bootability: init.rc missing (init has no service definitions)"
   fi
-  if [ ! -d "$ROOTD/apex" ] && [ ! -d "$ROOTD/system/apex" ]; then
-    warn "layout: no /apex directory (expected on Android 10+)"
+  if [ ! -d "$SYSROOT/apex" ]; then
+    warn "layout: no /system/apex directory (expected on Android 10+)"
   fi
   # the UI is what makes an image usable, not just bootable
-  if ! find "$ROOTD" -maxdepth 4 -type d \( -name 'SystemUI' -o -name 'SystemUI*' \) 2>/dev/null | grep -q .; then
+  if ! find "$SYSROOT" -maxdepth 4 -type d \( -name 'SystemUI' -o -name 'SystemUI*' \) 2>/dev/null | grep -q .; then
     warn "usable: no SystemUI in the image (install aosp-ui@N for a status bar, launcher and settings)"
   fi
 
@@ -3664,24 +3940,26 @@ cmd_verify(){
     while read -r f uid gid mode rest; do
       [ -n "$f" ] || continue
       case "$f" in \#*) continue ;; esac
-      if [ ! -e "$ROOTD/$f" ]; then
+      # fs_config paths are absolute (partition-relative); older builds wrote
+      # them system-tree-relative, which lands on the same file
+      if [ ! -e "$mnt/${f#/}" ]; then
         mperm=$((mperm + 1)); [ "$mperm" -le 5 ] && warn "fs_config: $f is in fs_config but not in the image"
         continue
       fi
       mseen=$((mseen + 1))
       local got
-      if [ -L "$ROOTD/$f" ]; then
+      if [ -L "$mnt/${f#/}" ]; then
         [ "$mode" = 777 ] || mperm=$((mperm + 1))
         continue
       fi
-      got="$(stat -c '%a' "$ROOTD/$f" 2>/dev/null || printf '')"
+      got="$(stat -c '%a' "$mnt/${f#/}" 2>/dev/null || printf '')"
       if [ "$got" != "$mode" ]; then
         mperm=$((mperm + 1))
         [ "$mperm" -le 5 ] && warn "fs_config: $f is mode $got, build said $mode"
       fi
       if [ "$no_owner" = 0 ]; then
         local gw
-        gw="$(stat -c '%u %g' "$ROOTD/$f" 2>/dev/null || printf '')"
+        gw="$(stat -c '%u %g' "$mnt/${f#/}" 2>/dev/null || printf '')"
         if [ "$gw" != "$uid $gid" ]; then
           mown=$((mown + 1))
           [ "$mown" -le 5 ] && warn "fs_config: $f is $gw, build said $uid $gid"
@@ -3697,7 +3975,7 @@ cmd_verify(){
   # --- identity: one fingerprint, and it describes this Android version
   local -a bprops=()
   while IFS= read -r f; do [ -n "$f" ] && bprops+=("$f"); done \
-    < <(find "$ROOTD" -maxdepth 3 -name build.prop -type f 2>/dev/null | LC_ALL=C sort)
+    < <(find "$SYSROOT" -maxdepth 3 -name build.prop -type f 2>/dev/null | LC_ALL=C sort)
   if [ ${#bprops[@]} -gt 0 ]; then
     local fp0="" rel="" fpx
     fp0="$(sed -n 's/^ro.build.fingerprint=//p' "${bprops[0]}" | tail -n1)"
@@ -3705,7 +3983,7 @@ cmd_verify(){
     if [ -n "$fp0" ]; then
       for f in "${bprops[@]}"; do
         fpx="$(sed -n 's/^ro.build.fingerprint=//p' "$f" | tail -n1)"
-        [ -n "$fpx" ] && [ "$fpx" != "$fp0" ] && { fail=1; warn "identity: ${f#"$ROOTD"} says $fpx, ${bprops[0]#"$ROOTD"} says $fp0"; }
+        [ -n "$fpx" ] && [ "$fpx" != "$fp0" ] && { fail=1; warn "identity: ${f#"$SYSROOT"} says $fpx, ${bprops[0]#"$SYSROOT"} says $fp0"; }
         case "$fp0" in
           *:*/*:*) ;;
           *) fail=1; warn "identity: ro.build.fingerprint '$fp0' is not brand/product/device:release/id/inc:type/tags" ;;
