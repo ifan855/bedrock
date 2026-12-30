@@ -1215,5 +1215,9 @@ fi
 
 rm -rf "${TMP_OUT_DIR:-}" 2>/dev/null || true
 TMP_OUT_DIR=""
-[ -e "$OUT_PATH" ] || die "grab produced no output at $OUT_PATH"
+# -L beside -e: the extracted object may be a symlink the image carries
+# dangling in the image itself (/system/vendor -> /vendor, dex2oat -> the ART
+# apex) — test(1) reports -e false for those, and "produced no output" would
+# silently drop them from the build.
+[ -e "$OUT_PATH" ] || [ -L "$OUT_PATH" ] || die "grab produced no output at $OUT_PATH"
 exit 0

@@ -70,6 +70,21 @@ printf 'Launcher apk stub\n' > "$FS/system/system_ext/priv-app/Launcher3QuickSte
 printf 'libc stub\n' > "$FS/system/lib64/libc.so"
 printf 'apex stub\n' > "$FS/system/apex/com.android.runtime.apex"
 printf 'capex stub\n' > "$FS/system/apex/com.android.other.capex"
+# what Google's arm64 GSIs actually ship since Android 12/13: the packed
+# /system/apex files are payload-less stubs (no apex_payload.img) and the REAL
+# modules are flattened under system_ext/apex — an image that only grabs
+# /system/apex has no ART and boot loops. The VNDK apexes exist only there.
+printf 'payload-less capex stub (no apex_payload.img)\n' > "$FS/system/apex/com.android.art.capex"
+mkdir -p "$FS/system/system_ext/apex/com.android.art/bin" \
+         "$FS/system/system_ext/apex/com.android.vndk.v28"
+printf 'real ART manifest\n' > "$FS/system/system_ext/apex/com.android.art/apex_manifest.pb"
+printf 'dalvikvm stub\n' > "$FS/system/system_ext/apex/com.android.art/bin/dalvikvm64"
+printf 'vndk manifest\n' > "$FS/system/system_ext/apex/com.android.vndk.v28/apex_manifest.pb"
+printf 'vndk packed\n' > "$FS/system/system_ext/apex/com.android.vndk.v28.apex"
+# GKI module partition content flattened into system (system_dlkm)
+mkdir -p "$FS/system/system_dlkm/etc"
+printf 'ro.system_dlkm.build.id=FIXTURE\n' > "$FS/system/system_dlkm/etc/build.prop"
+ln -s /vendor "$FS/system/vendor"
 chmod 0755 "$FS/system/bin/init" "$FS/system/bin/sh"
 chmod 0644 "$FS/system/build.prop" "$FS/system/init.rc"
 # the compatibility symlinks the real GSI carries at its image root: they
@@ -212,6 +227,39 @@ source = "gsi:$version"
 from   = "/system/apex"
 to     = "/system/apex"
 type   = "tree"
+
+# what makes the image actually boot: the flattened partition apex dirs carry
+# the real module payloads (the packed /system/apex files are stubs). Optional:
+# GSIs without them still build.
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/system_ext/apex"
+to     = "/system/system_ext/apex"
+type   = "tree"
+args   = { optional = true }
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/product/apex"
+to     = "/system/product/apex"
+type   = "tree"
+args   = { optional = true }
+
+# GKI module partition content flattened into the system image, plus the
+# /system/vendor compat symlink: optional the same way.
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/system_dlkm"
+to     = "/system/system_dlkm"
+type   = "tree"
+args   = { optional = true }
+
+[[version.grab]]
+source = "gsi:$version"
+from   = "/system/vendor"
+to     = "/system/vendor"
+type   = "file"
+args   = { optional = true }
 
 # a path this GSI does not ship: optional grabs must not fail the build
 [[version.grab]]
@@ -465,7 +513,12 @@ if [ "$mounted" = 1 ]; then
            system/etc/drop-in.conf system/fonts/Roboto-Regular.ttf \
            system/system_ext/priv-app/SystemUI/SystemUI.apk \
            system/priv-app/Settings/Settings.apk system/framework/framework.jar \
-           system/apex/com.android.runtime.apex system/apex/com.android.other.capex; do
+           system/apex/com.android.runtime.apex system/apex/com.android.other.capex \
+           system/apex/com.android.art.capex \
+           system/system_ext/apex/com.android.art/apex_manifest.pb \
+           system/system_ext/apex/com.android.art/bin/dalvikvm64 \
+           system/system_ext/apex/com.android.vndk.v28.apex \
+           system/system_dlkm/etc/build.prop; do
     if [ -e "$MNT/$f" ]; then pass "image contains $f"; else fail "image is missing $f"; fi
   done
   if [ "$(cat "$MNT/system/etc/drop-in.conf" 2>/dev/null)" = "drop-in stub" ]; then
@@ -491,6 +544,11 @@ if [ "$mounted" = 1 ]; then
     pass "mount-point dir /apex at the partition root"
   else
     fail "no /apex mount point at the partition root"
+  fi
+  if [ -L "$MNT/system/vendor" ] && [ "$(readlink "$MNT/system/vendor" 2>/dev/null)" = "/vendor" ]; then
+    pass "compat symlink /system/vendor -> /vendor"
+  else
+    fail "/system/vendor compat symlink missing or wrong"
   fi
   if [ ! -f "$MNT/build.prop" ]; then
     pass "build.prop sits under system/, not at the partition root"

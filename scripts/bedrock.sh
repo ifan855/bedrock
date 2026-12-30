@@ -2258,7 +2258,7 @@ cmd_build(){
       # file. Adopt it: the produced-check, the ownership declaration and the
       # /data diversion below all name paths from $EFTO and must name the
       # file that exists. Grabbers that report nothing keep $EFTO as-is.
-      if [ ! -e "$OUTDIR$EFTO" ] && [ -f "$GRABMETA/$pkgname@$pkgver.g$j" ]; then
+      if [ ! -e "$OUTDIR$EFTO" ] && [ ! -L "$OUTDIR$EFTO" ] && [ -f "$GRABMETA/$pkgname@$pkgver.g$j" ]; then
         local _adjout
         _adjout="$(sed -n 's/^# bedrock-output:[[:space:]]*//p' "$GRABMETA/$pkgname@$pkgver.g$j" | head -n 1)"
         case "$_adjout" in
@@ -2279,7 +2279,9 @@ cmd_build(){
       # output must exist unless optional and nothing matched
       # (the same path check covers diverted grabs: they are written under
       # $DIV first and moved to data-apps/ afterwards)
-      if [ -e "$OUTDIR$EFTO" ]; then
+      # -L beside -e: the produced object may be a symlink that dangles in the
+      # image itself (see the grabber's matching fix)
+      if [ -e "$OUTDIR$EFTO" ] || [ -L "$OUTDIR$EFTO" ]; then
         pkg_produced=1
         [ "$diverted" = 1 ] || SYS_PRODUCED=1
         if [ "$diverted" = 0 ] && [ -f "$GRABMETA/$pkgname@$pkgver.g$j" ]; then
@@ -2816,6 +2818,13 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT LAYOUT("device-root"|"system-as-root
       [ -n "${dm:-}" ] || continue
       DECL["$dp"]="$du $dg $dm${dc:+ capabilities=$dc}"
     done < "$BEDROCK_TMP/declared_fs.tsv"
+  fi
+  # The /system directory itself is not part of any grab (the root-layer grab
+  # excludes it; nothing else grabs the tree root), so without help it lands in
+  # fs_config as the staging default — 0775 under a 0002 umask, the build user's
+  # uid otherwise. The GSI's own /system dir is 0755 root:root; force that.
+  if [ "$layout" = "device-root" ] && [ -d "$tree/system" ] && [ -z "${DECL[system]:-}" ]; then
+    DECL[system]="0 0 755"
   fi
   local unlabeled=0 norule=0 entries=0 caps_files=0
   while IFS= read -r f; do
@@ -3601,6 +3610,7 @@ _apply_fs_config_to_tree(){ # FSC ROOT — runs *inside* fakeroot for the mke2fs
   local have_setcap=0
   command -v setcap >/dev/null 2>&1 && have_setcap=1 || true
   [ -f "$fsc" ] || return 0
+  local caps_failed=0 caps_total=0
   while read -r path uid gid mode rest; do
     [ -n "$path" ] || continue
     case "$path" in \#*) continue ;; esac
@@ -3614,9 +3624,22 @@ _apply_fs_config_to_tree(){ # FSC ROOT — runs *inside* fakeroot for the mke2fs
     [ -L "$root/$path" ] || chmod "$mode" "$root/$path" 2>/dev/null || true
     if [ -n "$rest" ] && [ "$have_setcap" = 1 ] && [ ! -L "$root/$path" ] && [ -f "$root/$path" ]; then
       capstext="$(_cap_to_text "${rest#capabilities=}")"
-      [ -n "$capstext" ] && setcap "$capstext" "$root/$path" 2>/dev/null || true
+      if [ -n "$capstext" ]; then
+        caps_total=$((caps_total + 1))
+        if ! setcap "$capstext" "$root/$path" 2>/dev/null; then
+          caps_failed=$((caps_failed + 1))
+        fi
+      fi
     fi
   done < "$fsc"
+  # Setting security.capability needs CAP_SETFCAP in the initial user
+  # namespace: present for root in most containers, absent for a plain
+  # unprivileged build. A silent loss here ships binaries (run-as,
+  # simpleperf_app_runner) without the GSI's capabilities.
+  if [ "$caps_failed" -gt 0 ]; then
+    printf 'bedrock: warning: %d of %d file capability set(s) could not be applied (setcap failed — unprivileged builds cannot write security.capability). Those files lose the source capabilities; run the build as root (or in a container) to preserve them.\n' \
+      "$caps_failed" "$caps_total" >&2
+  fi
 }
 
 # e2fsprogs >= 1.47 enables orphan_file + metadata_csum_seed by default.

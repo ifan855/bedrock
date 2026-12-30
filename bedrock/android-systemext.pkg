@@ -8,6 +8,13 @@ description = "system_ext partition configuration (privapp permissions, overlays
 license     = "Apache-2.0"
 
 # system_ext *configuration* trees, version-locked like android-apex and pulled in by android@10+. Deliberately does not grab system_ext/app or system_ext/priv-app — those apps stay individually packaged (aosp-systemui, aosp-launcher, StorageManager via aosp-settings, ...). Grabs are optional so a GSI variant without a given tree still builds. Empty on 8/9 (no system_ext).
+#
+# framework/ is not optional to the running system either: the shared-library
+# jars it holds (androidx.window.extensions on the Android 13 GSI) are named by
+# the image's own classpaths/ and etc/permissions/<library>.xml config, and an
+# image whose config names a jar that is not there fails derive_classpath and
+# shared-library resolution at boot. bin/ and lib{,64}/ are small and are part
+# of the partition the same way etc/ is.
 
 [[version]]
 id      = "8"
@@ -25,6 +32,34 @@ depends = []
 source       = "gsi:10"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/system_ext/framework"
+to           = "/system/system_ext/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/system_ext/bin"
+to           = "/system/system_ext/bin"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
 type         = "tree"
 args         = { optional = true }
 
@@ -48,6 +83,34 @@ args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:11"
+from         = "/system/system_ext/framework"
+to           = "/system/system_ext/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/system_ext/bin"
+to           = "/system/system_ext/bin"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
@@ -61,6 +124,34 @@ depends = []
 source       = "gsi:12"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/system_ext/framework"
+to           = "/system/system_ext/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/system_ext/bin"
+to           = "/system/system_ext/bin"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
 type         = "tree"
 args         = { optional = true }
 
@@ -84,6 +175,34 @@ args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:13"
+from         = "/system/system_ext/framework"
+to           = "/system/system_ext/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/system_ext/bin"
+to           = "/system/system_ext/bin"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
@@ -97,6 +216,34 @@ depends = []
 source       = "gsi:14"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/system_ext/framework"
+to           = "/system/system_ext/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/system_ext/bin"
+to           = "/system/system_ext/bin"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
 type         = "tree"
 args         = { optional = true }
 
@@ -120,6 +267,34 @@ args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:15"
+from         = "/system/system_ext/framework"
+to           = "/system/system_ext/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/system_ext/bin"
+to           = "/system/system_ext/bin"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
@@ -133,6 +308,34 @@ depends = []
 source       = "gsi:16"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/system_ext/framework"
+to           = "/system/system_ext/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/system_ext/bin"
+to           = "/system/system_ext/bin"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
 type         = "tree"
 args         = { optional = true }
 
@@ -156,6 +359,34 @@ args         = { optional = true }
 
 [[version.grab]]
 source       = "gsi:17"
+from         = "/system/system_ext/framework"
+to           = "/system/system_ext/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/system_ext/bin"
+to           = "/system/system_ext/bin"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
 from         = "/system/system_ext/overlay"
 to           = "/system/system_ext/overlay"
 type         = "tree"
@@ -169,6 +400,34 @@ depends = []
 source       = "gsi:18"
 from         = "/system/system_ext/etc"
 to           = "/system/system_ext/etc"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/system_ext/framework"
+to           = "/system/system_ext/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/system_ext/bin"
+to           = "/system/system_ext/bin"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/system_ext/lib64"
+to           = "/system/system_ext/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/system_ext/lib"
+to           = "/system/system_ext/lib"
 type         = "tree"
 args         = { optional = true }
 

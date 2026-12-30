@@ -74,6 +74,33 @@ reports the landed path to bedrock (a `# bedrock-output:` line in the grab
 metadata), which adopts it in place of the declared `to`, so a `.capex`
 image never gets its payload mislabeled as `.apex`.
 
+## The packed files can be payload-less stubs: grab the flattened dirs too
+
+On Google's arm64 GSIs since Android 12 (verified on the pinned `gsi:13`
+image), the packed `/system/apex/*.capex|apex` files are **stubs**: small
+zips holding `AndroidManifest.xml`, `apex_build_info.pb`, `apex_manifest.pb`
+and `apex_pubkey` — **no `apex_payload.img`**. The real module content exists
+only as flattened directories under a partition apex dir, on the Android 13
+GSI:
+
+```
+/system/system_ext/apex/com.android.art/{apex_manifest.pb, bin/, lib64/, ...}
+```
+
+An image that only grabs `/system/apex` therefore ships every module in name
+only: apexd has no payload to activate — no ART, no runtime, no conscrypt,
+no tzdata — zygote cannot start and the device boot loops (under DSU the
+boot never completes and the original OS comes back). That tree also holds
+the modules packed nowhere else (the VNDK apexes `com.android.vndk.v28..v32`
+and the prebuilt cts shim), which vendors older than the GSI need to link.
+
+`android-apex` grabs `/system/apex` **and** every partition apex directory
+(`/system/system_ext/apex`, `/system/product/apex`, `/system/vendor/apex`,
+each optional so GSIs without them still build). When both spellings are
+present, apexd resolves the duplicate to the same module versions (the stub
+manifests carry the versions of the flattened modules beside them), so the
+composed image boots exactly like the GSI it was sliced from.
+
 Paths *inside* a module (`/apex/com.android.art/bin/dex2oat`) live inside
 the packed payload (`apex_payload.img`). They resolve only on flattened
 images, where they are plain paths; on packed images the grab fails with a

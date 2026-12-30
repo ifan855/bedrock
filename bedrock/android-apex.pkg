@@ -13,6 +13,20 @@ license     = "Apache-2.0"
 # flattened builds. That is what lets other packages (android-runtime)
 # rely on this dependency instead of grabbing /system/apex/<module> — a
 # runtime mount point that does not exist in the image at all.
+#
+# WARNING — the packed /system/apex files are NOT enough. On Google's arm64
+# GSIs since Android 12 (verified on the pinned gsi:13 image), every
+# .capex|apex file under /system/apex is a payload-LESS STUB: a small zip
+# holding only AndroidManifest.xml, apex_build_info.pb, apex_manifest.pb and
+# apex_pubkey — no apex_payload.img. The real module content exists ONLY as
+# flattened directories under the partition apex directories (on the Android
+# 13 GSI: /system/system_ext/apex/<module>/). An image built from the packed
+# files alone has no ART, no runtime, no conscrypt, no tzdata — zygote cannot
+# start and the device boot loops (under DSU, the boot never completes and
+# the original OS comes back). The partition apex directories are therefore
+# grabbed too, optional so GSIs without them still build. They also carry
+# modules packed nowhere else (the VNDK apexes com.android.vndk.v28..v32 and
+# the prebuilt cts shim), which old vendors need to link.
 
 # Versions 8 and 9 declare no grabs: those releases have no APEX directory.
 
@@ -34,6 +48,27 @@ from         = "/system/apex"
 to           = "/system/apex"
 type         = "tree"
 
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/system_ext/apex"
+to           = "/system/system_ext/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/product/apex"
+to           = "/system/product/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/vendor/apex"
+to           = "/system/vendor/apex"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "11"
 depends = []
@@ -43,6 +78,27 @@ source       = "gsi:11"
 from         = "/system/apex"
 to           = "/system/apex"
 type         = "tree"
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/system_ext/apex"
+to           = "/system/system_ext/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/product/apex"
+to           = "/system/product/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/vendor/apex"
+to           = "/system/vendor/apex"
+type         = "tree"
+args         = { optional = true }
 
 [[version]]
 id      = "12"
@@ -54,6 +110,27 @@ from         = "/system/apex"
 to           = "/system/apex"
 type         = "tree"
 
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/system_ext/apex"
+to           = "/system/system_ext/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/product/apex"
+to           = "/system/product/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/vendor/apex"
+to           = "/system/vendor/apex"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "13"
 depends = []
@@ -63,6 +140,27 @@ source       = "gsi:13"
 from         = "/system/apex"
 to           = "/system/apex"
 type         = "tree"
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/system_ext/apex"
+to           = "/system/system_ext/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/product/apex"
+to           = "/system/product/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/vendor/apex"
+to           = "/system/vendor/apex"
+type         = "tree"
+args         = { optional = true }
 
 [[version]]
 id      = "14"
@@ -74,6 +172,27 @@ from         = "/system/apex"
 to           = "/system/apex"
 type         = "tree"
 
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/system_ext/apex"
+to           = "/system/system_ext/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/product/apex"
+to           = "/system/product/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/vendor/apex"
+to           = "/system/vendor/apex"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "15"
 depends = []
@@ -83,6 +202,27 @@ source       = "gsi:15"
 from         = "/system/apex"
 to           = "/system/apex"
 type         = "tree"
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/system_ext/apex"
+to           = "/system/system_ext/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/product/apex"
+to           = "/system/product/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/vendor/apex"
+to           = "/system/vendor/apex"
+type         = "tree"
+args         = { optional = true }
 
 [[version]]
 id      = "16"
@@ -94,6 +234,27 @@ from         = "/system/apex"
 to           = "/system/apex"
 type         = "tree"
 
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/system_ext/apex"
+to           = "/system/system_ext/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/product/apex"
+to           = "/system/product/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/vendor/apex"
+to           = "/system/vendor/apex"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "17"
 depends = []
@@ -104,6 +265,27 @@ from         = "/system/apex"
 to           = "/system/apex"
 type         = "tree"
 
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/system_ext/apex"
+to           = "/system/system_ext/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/product/apex"
+to           = "/system/product/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/vendor/apex"
+to           = "/system/vendor/apex"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "18"
 depends = []
@@ -113,3 +295,24 @@ source       = "gsi:18"
 from         = "/system/apex"
 to           = "/system/apex"
 type         = "tree"
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/system_ext/apex"
+to           = "/system/system_ext/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/product/apex"
+to           = "/system/product/apex"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/vendor/apex"
+to           = "/system/vendor/apex"
+type         = "tree"
+args         = { optional = true }

@@ -14,6 +14,11 @@ license     = "Apache-2.0"
 # /system/xbin is optional: several GSIs do not ship it.
 # /system/media (boot animation, audio) and /system/overlay (RROs) are likewise
 # grabbed here as unconditional system-partition trees, optional for GSIs that omit them.
+# /system/system_dlkm is the GKI module partition content some GSIs flatten into
+# the system image (first-stage init mounts it on devices whose vendor fstab
+# names it — dropping it is a mount failure at boot there); /system/vendor is
+# the compatibility symlink into the vendor mount. Both optional: not every GSI
+# carries them.
 #
 # The image-root files are grabbed here too. build.prop, init.rc,
 # init.environ.rc and ueventd.rc live at the root of the system partition and
@@ -101,6 +106,25 @@ source       = "gsi:$version"
 from         = "/system/overlay"
 to           = "/system/overlay"
 type         = "tree"
+args         = { optional = true }
+
+# GKI module partition content some GSIs flatten into the system image (first
+# seen on the Android 13 QPR3 arm64 GSI): devices whose vendor fstab mounts
+# system_dlkm from the system image need this tree present.
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/system_dlkm"
+to           = "/system/system_dlkm"
+type         = "tree"
+args         = { optional = true }
+
+# The compatibility symlink inside the system tree pointing at the vendor
+# mount (some vendor stacks resolve /system/vendor).
+[[version.grab]]
+source       = "gsi:$version"
+from         = "/system/vendor"
+to           = "/system/vendor"
+type         = "file"
 args         = { optional = true }
 
 # ---- image-root files (system-as-root: / of the partition == /system) ----

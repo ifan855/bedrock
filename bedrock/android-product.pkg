@@ -7,7 +7,7 @@ name        = "android-product"
 description = "Product partition configuration (permissions, preinstalled-packages, APN config, media, overlays)"
 license     = "Apache-2.0"
 
-# Product partition *configuration* trees (flattened into system.img in GSIs), version-locked like android-apex and pulled in by android@10+. Deliberately does not grab product/app or product/priv-app — those are the individually packaged choice apps (aosp-* Tier 1, google-*). Grabs are optional so a GSI variant without a given tree still builds. Empty on 8/9 (no product partition).
+# Product partition *configuration* trees (flattened into system.img in GSIs), version-locked like android-apex and pulled in by android@10+. Deliberately does not grab product/app or product/priv-app — those are the individually packaged choice apps (aosp-* Tier 1, google-*). Grabs are optional so a GSI variant without a given tree still builds. Empty on 8/9 (no product partition). product/lib{,64} are shared JNI libraries of the product apps and are part of the partition the same way system_ext/lib{,64} is.
 
 [[version]]
 id      = "8"
@@ -49,6 +49,20 @@ to           = "/system/product/framework"
 type         = "tree"
 args         = { optional = true }
 
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:10"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "11"
 depends = []
@@ -78,6 +92,20 @@ args         = { optional = true }
 source       = "gsi:11"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:11"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
 type         = "tree"
 args         = { optional = true }
 
@@ -113,6 +141,20 @@ to           = "/system/product/framework"
 type         = "tree"
 args         = { optional = true }
 
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:12"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "13"
 depends = []
@@ -142,6 +184,20 @@ args         = { optional = true }
 source       = "gsi:13"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:13"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
 type         = "tree"
 args         = { optional = true }
 
@@ -177,6 +233,20 @@ to           = "/system/product/framework"
 type         = "tree"
 args         = { optional = true }
 
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:14"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "15"
 depends = []
@@ -206,6 +276,20 @@ args         = { optional = true }
 source       = "gsi:15"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:15"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
 type         = "tree"
 args         = { optional = true }
 
@@ -241,6 +325,20 @@ to           = "/system/product/framework"
 type         = "tree"
 args         = { optional = true }
 
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:16"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "17"
 depends = []
@@ -273,6 +371,20 @@ to           = "/system/product/framework"
 type         = "tree"
 args         = { optional = true }
 
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:17"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
+type         = "tree"
+args         = { optional = true }
+
 [[version]]
 id      = "18"
 depends = []
@@ -302,5 +414,19 @@ args         = { optional = true }
 source       = "gsi:18"
 from         = "/system/product/framework"
 to           = "/system/product/framework"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/product/lib64"
+to           = "/system/product/lib64"
+type         = "tree"
+args         = { optional = true }
+
+[[version.grab]]
+source       = "gsi:18"
+from         = "/system/product/lib"
+to           = "/system/product/lib"
 type         = "tree"
 args         = { optional = true }
