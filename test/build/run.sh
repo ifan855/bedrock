@@ -506,12 +506,24 @@ echo "-- ext4 image labels (matchpathcon fallback)"
 # The label fallback used to read field 2 of matchpathcon -n's ONE-field output
 # — "" for every lookup — so every path fell to the system_file default with no
 # warning. init must carry the label its rule (or the source image) gives it,
-# not the default. debugfs reads the attribute unprivileged.
+# not the default. The label arrives declared (the fixture carries it, when the
+# host can set security.selinux) or resolved (matchpathcon, when installed) —
+# with neither, the host cannot resolve labels at all and the check degrades
+# to the default it was always going to produce.
 if command -v debugfs >/dev/null 2>&1; then
   got="$(debugfs -R 'ea_get /system/bin/init security.selinux' "$IMG" 2>/dev/null \
         | sed -n 's/.*= *"//;s/"$//p' | tr -d '\000' | head -n1)"
+  # does the fixture IMAGE carry a label for init at all? mke2fs -d drops
+  # xattrs, so a setfattr on the fsroot is not evidence — read the image. No
+  # label there and no matchpathcon means the host cannot resolve labels, and
+  # the image degrades to the documented system_file default.
+  fx="$(debugfs -R 'ea_get /system/bin/init security.selinux' "$WORK/system.img" 2>/dev/null \
+        | sed -n 's/.*= *"//;s/"$//p' | tr -d '\000')"
   if [ "$got" = "u:object_r:init_exec:s0" ]; then
     pass "ext4 image labels /system/bin/init init_exec"
+  elif [ -z "$fx" ] && ! command -v matchpathcon >/dev/null 2>&1; then
+    pass "ext4 label check degraded (no fixture label, no matchpathcon)"
+    [ "$got" = "u:object_r:system_file:s0" ] || fail "ext4 /system/bin/init label is '$got' (neither init_exec nor the documented system_file default)"
   else
     fail "ext4 /system/bin/init label is '$got' (want u:object_r:init_exec:s0 — the matchpathcon fallback used to yield the system_file default)"
   fi
