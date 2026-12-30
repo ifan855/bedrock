@@ -2865,6 +2865,11 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT LAYOUT("device-root"|"system-as-root
         caps="$(_capability_value "$f")"
       fi
     fi
+    # symlinks carry no meaningful mode: whatever the source spelled on the
+    # symlink inode (GSIs ship 0644/0750 spellings), the ext4 image stores
+    # symlinks as 0777 and that is what the kernel and `bedrock verify` read
+    # back — record 777 so fs_config states image reality.
+    [ -L "$f" ] && mode=777
     [ -n "$caps" ] && caps_files=$((caps_files + 1))
     printf '%s %s %s %s%s\n' "$rel" "$uid" "$gid" "$mode" \
       "${caps:+ capabilities=$caps}" >> "$fsc"
@@ -4047,10 +4052,15 @@ cmd_verify(){
           printf '/system/%s\n' "${f#"$ROOTD"/}"
         fi
       done < <(find "$mnt" -mindepth 1 -type f) > "$plist"
-      xargs -a "$plist" -n 150 matchpathcon -n -f "$ctxfile" 2>/dev/null > "$pout" || true
-      # matchpathcon prints "<path>\t<context>"
+      # WITHOUT -n: every line then carries its path ("<path>\t<context>").
+      # With -n matchpathcon prints the bare context, which the two-column
+      # parse below reads as f=<context>, label="" — the EXPECT map ended up
+      # empty on every host and "wrong label" could never fire.
+      xargs -a "$plist" -n 150 matchpathcon -f "$ctxfile" 2>/dev/null > "$pout" || true
+      # matchpathcon prints "<path>\t<context>"; "<<none>>" is its no-match marker
       while IFS=$'\t' read -r f label; do
         [ -n "${label:-}" ] || continue
+        case "$label" in "<<none>>") continue ;; esac
         EXPECT["$f"]="$label"
       done < "$pout"
       rm -f "$plist" "$pout"
@@ -4133,19 +4143,34 @@ cmd_verify(){
       [ -n "$f" ] || continue
       case "$f" in \#*) continue ;; esac
       # fs_config paths are absolute (partition-relative); older builds wrote
-      # them system-tree-relative, which lands on the same file
-      if [ ! -e "$mnt/${f#/}" ]; then
+      # them system-tree-relative, which lands on the same file. -L beside -e:
+      # absolute symlinks dangle under a non-root fuse mount (their targets
+      # resolve against the HOST root, not the mount), and test(1) calls -e
+      # false for them — they are in the image just the same.
+      if [ ! -e "$mnt/${f#/}" ] && [ ! -L "$mnt/${f#/}" ]; then
         mperm=$((mperm + 1)); [ "$mperm" -le 5 ] && warn "fs_config: $f is in fs_config but not in the image"
         continue
       fi
       mseen=$((mseen + 1))
       local got
       if [ -L "$mnt/${f#/}" ]; then
-        [ "$mode" = 777 ] || mperm=$((mperm + 1))
+        # fs_config records 777 for symlinks (what the image stores — see
+        # _label_and_fsconfig); the source's spelling is irrelevant
+        if ! [[ "$mode" =~ ^[0-7]{1,4}$ ]] || [ "$((8#$mode))" -ne 511 ]; then
+          mperm=$((mperm + 1))
+        fi
         continue
       fi
       got="$(stat -c '%a' "$mnt/${f#/}" 2>/dev/null || printf '')"
-      if [ "$got" != "$mode" ]; then
+      # fs_config spells modes the way the source did (0755 — a leading zero);
+      # stat drops it (755). Compare numerically, not as strings; a foreign
+      # fs_config with a non-octal mode falls back to the string compare.
+      if [[ "$mode" =~ ^[0-7]{1,4}$ ]] && [[ "$got" =~ ^[0-7]{1,4}$ ]]; then
+        if [ "$((8#$got))" != "$((8#$mode))" ]; then
+          mperm=$((mperm + 1))
+          [ "$mperm" -le 5 ] && warn "fs_config: $f is mode $got, build said $mode"
+        fi
+      elif [ "$got" != "$mode" ]; then
         mperm=$((mperm + 1))
         [ "$mperm" -le 5 ] && warn "fs_config: $f is mode $got, build said $mode"
       fi
