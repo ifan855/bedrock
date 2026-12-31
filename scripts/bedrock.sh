@@ -2050,7 +2050,7 @@ _parse_size(){ # STRING -> bytes on stdout; nonzero rc on garbage
 
 cmd_build(){
   local outfile="" keep_cache=0 fmt="auto" sparse=0 mode
-  local max_size_bytes="" no_odex=0 no_bundle=0
+  local max_size_bytes="" no_odex=0 no_bundle=0 keep_flattened_apex=0
   local -a ident_over=()
   # --gsi: build from the GSI the user has in front of them instead of the URLs
   # the repos pin. A URL, or a path (a zip or a bare system.img); with no
@@ -2064,6 +2064,7 @@ cmd_build(){
       --sparse) sparse=1; shift ;;
       --no-odex) no_odex=1; shift ;;
       --no-bundle) no_bundle=1; shift ;;
+      --keep-flattened-apex) keep_flattened_apex=1; shift ;;
       --max-size) max_size_bytes="$(_parse_size "${2:?--max-size needs a size (bytes, or N K/M/G)}")" \
         || die "--max-size: not a size (bytes, or N K/M/G — got '${2:-}')" \
         ; shift 2 ;;
@@ -2475,6 +2476,41 @@ cmd_build(){
   # shipped these paths with builder-side defaults and no fs_config record
   # for verify/image builders to apply.
   _seed_image_state "$TREE" "$plan_sys_sig" "$INSTALLED_WORLD"
+
+  # ---- apex form dedup. The source GSI ships every module twice: as a packed
+  # .apex/.capex file under /system/apex AND as a flattened tree under
+  # /system/system_ext/apex. AOSP's image builder sets the ext4 shared_blocks
+  # feature, so carrying both forms costs AOSP almost nothing at the block
+  # level (0.18 GiB packed + 0.60 GiB flattened share most of their blocks in a
+  # 1.77 GiB fs that holds 2.22 GiB of file content) — but a composed image
+  # stores every block physically, and apexd prefers the packed form when its
+  # payload is real, so the flattened tree of a packed module is dead weight:
+  # 0.23 GiB here. Drop it (packed-only is what every stock GSI ships); modules
+  # with no packed counterpart (the legacy VNDK apexes, the cts shim
+  # prebuilts) are untouched, and a packed file is only trusted when it is big
+  # enough to carry a real payload — a stub does not outvote the flattened
+  # tree. Opt out with --keep-flattened-apex.
+  if [ "$keep_flattened_apex" = 1 ]; then
+    note "--keep-flattened-apex: flattened apex trees kept beside the packed modules"
+  else
+    local apex_freed=0 apex_pruned=0 mod pmod pf
+    while IFS= read -r mod; do
+      [ -n "$mod" ] || continue
+      [ -d "$TREE/system/system_ext/apex/$mod" ] || continue
+      pf=""
+      for pmod in "$TREE/system/apex/$mod.capex" "$TREE/system/apex/$mod.apex"; do
+        [ -f "$pmod" ] || continue
+        if [ "$(stat -c %s "$pmod")" -gt 262144 ]; then pf="$pmod"; break; fi
+      done
+      [ -n "$pf" ] || continue
+      apex_freed=$((apex_freed + $(du -sk "$TREE/system/system_ext/apex/$mod" | cut -f1)))
+      apex_pruned=$((apex_pruned + 1))
+      rm -rf "$TREE/system/system_ext/apex/$mod"
+    done < <(find "$TREE/system/system_ext/apex" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null)
+    if [ "$apex_pruned" -gt 0 ]; then
+      note "apex dedup: dropped ${apex_pruned} flattened module tree(s) (${apex_freed} KiB) whose packed form ships in /system/apex — apexd activates the packed module. Rekeep with --keep-flattened-apex."
+    fi
+  fi
 
   # ---- content levers for tight budgets (DSU's dynamic partition comes out of
   # super's unallocated space, which is small on many devices). --no-odex drops

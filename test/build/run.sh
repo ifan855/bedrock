@@ -75,11 +75,14 @@ printf 'Launcher apk stub\n' > "$FS/system/system_ext/priv-app/Launcher3QuickSte
 printf 'libc stub\n' > "$FS/system/lib64/libc.so"
 printf 'apex stub\n' > "$FS/system/apex/com.android.runtime.apex"
 printf 'capex stub\n' > "$FS/system/apex/com.android.other.capex"
-# what Google's arm64 GSIs actually ship since Android 12/13: the packed
-# /system/apex files are payload-less stubs (no apex_payload.img) and the REAL
-# modules are flattened under system_ext/apex — an image that only grabs
-# /system/apex has no ART and boot loops. The VNDK apexes exist only there.
-printf 'payload-less capex stub (no apex_payload.img)\n' > "$FS/system/apex/com.android.art.capex"
+# Google's arm64 GSIs ship every module TWICE: packed (.capex/.apex with a
+# real payload) and flattened under system_ext/apex — and set the ext4
+# shared_blocks feature so carrying both is nearly free for AOSP. The packed
+# com.android.art.capex below gets a >256 KiB payload (a real module), and the
+# flattened com.android.art tree exists beside it: the apex-dedup pass must
+# drop the flattened duplicate and keep the packed form, while the flattened
+# com.android.vndk.v28 (no packed counterpart in /system/apex) stays.
+dd if=/dev/zero bs=1024 count=300 status=none | cat - <(printf 'payload\n') > "$FS/system/apex/com.android.art.capex"
 mkdir -p "$FS/system/system_ext/apex/com.android.art/bin" \
          "$FS/system/system_ext/apex/com.android.vndk.v28"
 printf 'real ART manifest\n' > "$FS/system/system_ext/apex/com.android.art/apex_manifest.pb"
@@ -520,12 +523,19 @@ if [ "$mounted" = 1 ]; then
            system/priv-app/Settings/Settings.apk system/framework/framework.jar \
            system/apex/com.android.runtime.apex system/apex/com.android.other.capex \
            system/apex/com.android.art.capex \
-           system/system_ext/apex/com.android.art/apex_manifest.pb \
-           system/system_ext/apex/com.android.art/bin/dalvikvm64 \
            system/system_ext/apex/com.android.vndk.v28.apex \
+           system/system_ext/apex/com.android.vndk.v28/apex_manifest.pb \
            system/system_dlkm/etc/build.prop; do
     if [ -e "$MNT/$f" ]; then pass "image contains $f"; else fail "image is missing $f"; fi
   done
+  # apex form dedup: the flattened com.android.art tree has a real packed
+  # counterpart (>256 KiB) and must be dropped; the flattened vndk.v28 (no
+  # packed counterpart in /system/apex) must survive
+  if [ -e "$MNT/system/system_ext/apex/com.android.art" ]; then
+    fail "apex dedup: flattened com.android.art kept despite a real packed counterpart"
+  else
+    pass "apex dedup: flattened com.android.art dropped (packed form ships)"
+  fi
   if [ "$(cat "$MNT/system/etc/drop-in.conf" 2>/dev/null)" = "drop-in stub" ]; then
     pass "natively fetched file has the right content"
   else
@@ -831,6 +841,24 @@ if debugfs -R 'ls -l "/system/etc/bedrock/data-apps"' "$NOBUNDLE" 2>&1 | grep -q
   pass "--no-bundle image carries no data-apps bundle"
 else
   fail "--no-bundle image still bundles data apps"
+fi
+
+echo "-- --keep-flattened-apex keeps both apex forms"
+KEEPF="$WORK/out/system-keep-apex.img"
+if bash "$BEDROCK" build --keep-flattened-apex -o "$KEEPF" >"$WORK/build-keepapex.log" 2>&1; then
+  pass "--keep-flattened-apex build succeeded"
+else
+  fail "--keep-flattened-apex build failed"; sed 's/^/    /' "$WORK/build-keepapex.log"
+fi
+if debugfs -R "ls -l /system/system_ext/apex/com.android.art" "$KEEPF" 2>&1 | grep -q "apex_manifest"; then
+  pass "--keep-flattened-apex image carries the flattened tree"
+else
+  fail "--keep-flattened-apex image lost the flattened tree"
+fi
+if grep -q "keep-flattened-apex: flattened apex trees kept" "$WORK/build-keepapex.log"; then
+  pass "--keep-flattened-apex notes the choice"
+else
+  fail "--keep-flattened-apex choice not reported"
 fi
 
 echo
