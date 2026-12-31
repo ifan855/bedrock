@@ -57,9 +57,39 @@ bedrock flash --force system.img       # override the lock-state refusals
 
 ## What the flasher does NOT do
 
-- It does not flash boot/vendor/dtbo/vbmeta — bedrock composes system.img
-  only; you supply the rest.
-- It does not bypass verified boot. If your build changes the boot chain you
-  must handle vbmeta yourself.
+- It does not flash boot/vendor/dtbo — bedrock composes system.img only; you
+  supply the rest.
+- It does not bypass verified boot on its own initiative — but see below: a
+  composed system.img is unsigned, and that has consequences you must handle
+  once, explicitly.
 - It does not touch a running /system. Composition plus flash is the only
   write path, on a PC and on-device alike.
+
+## Verified boot: why the flasher flashes vbmeta
+
+A composed system.img carries no AVB signatures. A device whose vbmeta
+hashtree-verifies the system partition therefore refuses it — and the failure
+is exactly the confusing one this file exists to prevent:
+
+- **flashed:** the bootloader rejects the partition; on an A-only device that
+  is a boot loop, on A/B devices the bootloader falls back to the other slot;
+- **DSU:** the loader installs the image, the boot fails the same way, and the
+  device silently reverts to the original OS — which reads as "DSU boots my
+  old system", not as an error.
+
+No image-content fix changes this; the labels, ownership and layout can be
+perfect and the image still never mounts. The standard GSI recipe is to flash
+a vbmeta with the disable flags alongside the system image:
+
+```
+fastboot flash vbmeta vbmeta.img --disable-verity --disable-verification
+fastboot flash system system.img
+```
+
+`bedrock build` ships the source GSI zip's own `vbmeta.img` beside the output
+(`system.img.vbmeta.img`), and `bedrock-flash` flashes it automatically with
+`--disable-verity --disable-verification` before writing system (opt out by
+not shipping it; override with `--vbmeta FILE`). Flashing vbmeta to a locked
+bootloader is refused, like every other write there. If no vbmeta.img is
+available the flasher warns with the manual command instead of proceeding
+silently.

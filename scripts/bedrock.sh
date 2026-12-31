@@ -1789,7 +1789,17 @@ _merge_pkg_tree(){ # PKGROOT TREE PKGNAME OVERRIDES(';'-separated)
   ( cd "$root" && find . -mindepth 1 | sed 's|^\./||' ) > "$ownf"
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
-    PKG_OWNER["$rel"]="$pkg"
+    # FIRST contributor owns the path. A later filtered re-grab of a subtree
+    # (aosp-keyboard re-grabbing /system/lib for libjni_latinime, android-runtime
+    # re-grabbing /system/bin for app_process) recreates the parent directories in
+    # its own staging root; letting it overwrite ownership of the dir itself means
+    # _declared_fs_config and _declared_contexts drop the first grabber's declared
+    # rows for that path (owner no longer matches), and the build falls back to
+    # staging-tree stat — dir modes drift to the build umask (0775 under 0002)
+    # and labels fall to the system_file default instead of the source's own
+    # (system_lib_file on a real GSI's lib dirs). The first grab of a subtree is
+    # the full one; keep its metadata authoritative.
+    : "${PKG_OWNER[$rel]:=$pkg}"
   done < "$ownf"
   rm -f "$ownf"
   PKG_OVERRIDES["$pkg"]="$ovr"
@@ -2482,6 +2492,21 @@ cmd_build(){
   # ---- metadata + artifacts
   local sha
   sha="$(sha256sum "$img" | awk '{print $1}')"
+  # The source GSI's vbmeta.img (kept by the gsi grabber when the zip carries
+  # one) travels with the image: flashing a composed system.img on a device
+  # whose verified boot still hashtree-verifies the system partition needs
+  #   fastboot flash vbmeta vbmeta.img --disable-verity --disable-verification
+  # and the GSI's own vbmeta.img is the standard carrier for those flags —
+  # bedrock-flash.sh uses it automatically when it sits beside the image.
+  # Without that step the bootloader refuses the unsigned image: a boot loop on
+  # A-only devices, an automatic revert to the original OS under DSU. No image
+  # content fix can change that; see docs/flasher.md.
+  local vbmeta_src
+  vbmeta_src="$(find "$BEDROCK_CACHE/files" -maxdepth 3 -path '*/extracted/vbmeta.img' -type f 2>/dev/null | head -n 1 || true)"
+  if [ -n "$vbmeta_src" ]; then
+    cp -f "$vbmeta_src" "$img.vbmeta.img"
+    say "shipped $(basename "$vbmeta_src") beside the image: flash it with --disable-verity --disable-verification (bedrock-flash does this automatically)"
+  fi
   local data_apps="[]"
   if [ -s "$DATAAPPS/manifest.jsonl" ]; then
     data_apps="$(jq -s '.' "$DATAAPPS/manifest.jsonl")"
@@ -2517,6 +2542,7 @@ cmd_build(){
     cp -f "$img" "$outfile"
     cp -f "$meta" "$outfile.bedrock-meta.json"
     [ -s "$fsconfig" ] && cp -f "$fsconfig" "$outfile.bedrock-fs_config"
+    [ -s "$img.vbmeta.img" ] && cp -f "$img.vbmeta.img" "$outfile.vbmeta.img"
     rm -rf "$outfile.data-apps"; cp -a "$DATAAPPS" "$outfile.data-apps"
     _LAST_IMAGE="$outfile"
     say "wrote $(readlink -f "$outfile") (+ .bedrock-meta.json, .bedrock-fs_config, .data-apps/)"
@@ -3723,8 +3749,17 @@ _erofs_supports(){ # FEATURE (e.g. file-contexts) -> 0 when the installed mkfs.e
 # the authoritative labels are applied to the image afterwards by _label_image.
 _ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE
   local tool="$1" src="$2" out="$3" fsc="$4" sparse="$5"
-  # size: content estimate x1.5 + 64 MiB headroom, in 4K blocks
-  local size_kb=$(( ($(du -sk "$src" | cut -f1) * 3 / 2) + 65536 ))
+  # size: content + ~25% slack + 64 MiB, in 4K blocks. The slack mirrors what
+  # Google's own builders leave (~15-20% over content): enough for the inode
+  # tables, the SELinux ea blocks and fsck working space, while keeping the
+  # image at or below the source GSI's footprint. The old x1.5 estimate made
+  # composed images ~20% LARGER than the GSI they were sliced from — on a
+  # fixed-size system partition that is a flash refusal, and under DSU the
+  # loader silently refuses the install when the dynamic-partition space check
+  # fails, which looks exactly like "DSU boots the original OS".
+  local du_kb size_kb
+  du_kb="$(du -sk "$src" | cut -f1)"
+  size_kb=$(( du_kb + du_kb / 4 + 65536 ))
   local size_blocks=$(( size_kb / 4 ))
   local helper="$BEDROCK_TMP/apply-fs-config.$$.sh"
   local dedup
@@ -3932,6 +3967,23 @@ _label_image(){ # IMG LAYOUT TREE FSC DECLCTX
   fi
   local out
   if out="$(debugfs -w -f "$script" "$img" 2>&1)"; then
+    # debugfs exits 0 and keeps processing even when an individual ea_set fails
+    # (an unreadable image, an inode without ea space, a race with the fsck
+    # clean-up): the return code alone cannot be trusted. Anything in the output
+    # that is not the echoed command itself is a per-command failure — count it,
+    # sample it, and say what it means for the device.
+    local errs=0 line
+    while IFS= read -r line; do
+      case "$line" in
+        "debugfs: ea_set "*|"debugfs "[0-9]*.[0-9]*" ("*|"") ;;
+        *) errs=$((errs + 1)) ;;
+      esac
+    done <<< "$out"
+    if [ "$errs" -gt 0 ]; then
+      warn "debugfs relabeling reported $errs problem(s) the exit code did not:"
+      printf '%s\n' "$out" | grep -v '^debugfs: ea_set ' | grep -v '^debugfs: *$' | grep -v '^debugfs [0-9]' | grep -v '^$' | head -5 >&2 || true
+      warn "a partly unlabeled image will not boot on an enforcing device — check those paths"
+    fi
     say "labeled $labeled path(s) in the image (debugfs ea_set; $defaulted defaulted to system_file)"
   else
     warn "debugfs labeling reported errors:"

@@ -29,6 +29,7 @@ mkdir -p "$BEDROCK_HOME"
 
 IMAGE="" META="" DRY_RUN=0 FORCE=0 RECOVERY=0 NO_REBOOT=0
 SLOT="" BOOT_TIMEOUT=300
+VBMETA=""  # set with --vbmeta, or auto-detected next to the image
 
 die(){ printf 'bedrock-flash: error: %s\n' "$*" >&2; exit "$EX_FLASH"; }
 err(){ printf 'bedrock-flash: error: %s\n' "$*" >&2; }
@@ -38,7 +39,7 @@ say(){ printf 'bedrock-flash: %s\n' "$*" >&2; }
 usage(){
   cat <<'EOF'
 bedrock-flash [--dry-run] [--slot a|b|other] [--recovery] [--force]
-              [--no-reboot] [--boot-timeout SECS] IMAGE
+              [--no-reboot] [--boot-timeout SECS] [--vbmeta FILE] IMAGE
 
   --dry-run         show exactly what would be written; write nothing
   --slot            explicit target slot (A/B); "other" = inactive slot
@@ -46,6 +47,13 @@ bedrock-flash [--dry-run] [--slot a|b|other] [--recovery] [--force]
   --force           proceed where the flasher would refuse (locked bootloader)
   --no-reboot       do not reboot after flashing
   --boot-timeout    seconds to wait for boot_completed (default 300)
+  --vbmeta          vbmeta.img to flash with --disable-verity
+                    --disable-verification before system. Default: the
+                    vbmeta.img `bedrock build` ships beside the image
+                    (from the source GSI zip). A composed system.img is
+                    unsigned — without this step a device whose verified
+                    boot hashtree-verifies system refuses it (boot loop
+                    when flashed; DSU reverts to the original OS).
 EOF
 }
 
@@ -67,6 +75,7 @@ while [ $# -gt 0 ]; do
     --recovery) RECOVERY=1 ;;
     --no-reboot) NO_REBOOT=1 ;;
     --slot) SLOT="${2:?--slot needs a value}"; shift ;;
+    --vbmeta) VBMETA="${2:?--vbmeta needs a vbmeta.img path}"; shift ;;
     --boot-timeout) BOOT_TIMEOUT="${2:?--boot-timeout needs seconds}"; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) die "unknown option: $1 (bedrock-flash --help)" ;;
@@ -76,6 +85,18 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$IMAGE" ] || { usage >&2; exit "$EX_ERR"; }
 [ -f "$IMAGE" ] || die "image not found: $IMAGE"
+# vbmeta: --vbmeta wins; otherwise the build ships the source GSI's vbmeta.img
+# beside system.img exactly for this purpose (see cmd_build / docs/flasher.md).
+# Without a vbmeta flashed with the disable flags, a device whose verified boot
+# hashtree-verifies the system partition refuses the composed (unsigned) image:
+# a boot loop when flashed, an automatic revert to the original OS under DSU.
+if [ -z "$VBMETA" ]; then
+  for cand in "$IMAGE.vbmeta.img" "$IMAGE.vbmeta" "$(dirname "$IMAGE")/vbmeta.img"; do
+    if [ -f "$cand" ]; then VBMETA="$cand"; break; fi
+  done
+else
+  [ -f "$VBMETA" ] || die "vbmeta image not found: $VBMETA"
+fi
 
 # ------------------------------------------------- 1. hash vs build metadata
 for cand in "$IMAGE.bedrock-meta.json" "$(dirname "$IMAGE")/meta.json"; do
@@ -182,6 +203,34 @@ if [ "$IS_AB" = "yes" ]; then
 fi
 
 # ----------------------------------------------------------- 5. flash phases
+# Verified boot: the composed system.img carries no AVB signatures, so the
+# device's vbmeta (which hashtree-verifies system against its own descriptors)
+# must be replaced by one flashed with the disable flags. The GSI zip's
+# vbmeta.img — shipped by `bedrock build` beside system.img — is the standard
+# carrier: `fastboot flash vbmeta vbmeta.img --disable-verity
+# --disable-verification`. Refused on a locked bootloader (rollback-index
+# risk), like every other write there.
+flash_vbmeta(){
+  case "$MODE" in fastboot|adb|adb-dry) ;; *) return 0 ;; esac
+  if [ "$MODE" = "fastboot" ] && [ "$UNLOCKED" != "yes" ]; then
+    [ "$FORCE" = 1 ] || die "refusing to flash vbmeta with disable flags to a LOCKED bootloader (pass --force only if you understand the rollback-index risk)"
+    warn "locked bootloader: flashing vbmeta per --force"
+  fi
+  if [ "$MODE" = "adb" ] && [ "$LOCKED" = "yes" ]; then
+    [ "$FORCE" = 1 ] || die "refusing to flash vbmeta with disable flags to a LOCKED bootloader (pass --force only if you understand the rollback-index risk)"
+    warn "locked bootloader: flashing vbmeta per --force"
+  fi
+  if [ -n "$VBMETA" ] && [ -f "$VBMETA" ]; then
+    say "flashing vbmeta with --disable-verity --disable-verification (from $VBMETA)"
+    run fastboot flash vbmeta "$VBMETA" --disable-verity --disable-verification
+  else
+    warn "no vbmeta.img available and this build is unsigned: a device that hashtree-verifies system will refuse this image"
+    warn "  boot loop when flashed; DSU silently reverts to the original OS"
+    warn "  fix: flash a vbmeta first, e.g. the one from your GSI zip:"
+    warn "    fastboot flash vbmeta vbmeta.img --disable-verity --disable-verification"
+  fi
+}
+
 flash_ab(){
   say "A/B device: writing system_$TARGET_SLOT"
   if [ "$MODE" = "adb" ]; then
@@ -193,6 +242,7 @@ flash_ab(){
       wait_fastboot
     fi
   fi
+  flash_vbmeta
   run fastboot flash "system_$TARGET_SLOT" "$IMAGE"
   say "marking slot $TARGET_SLOT active (takes effect on reboot)"
   run fastboot --set-active="$TARGET_SLOT"
@@ -212,6 +262,7 @@ flash_aonly(){
   run adb push "$IMAGE" /data/local/tmp/bedrock-system.img
   run adb reboot bootloader
   wait_fastboot
+  flash_vbmeta
   run fastboot flash system "$IMAGE"
   if [ "$NO_REBOOT" = 0 ]; then run fastboot reboot; fi
 }

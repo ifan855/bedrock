@@ -305,7 +305,20 @@ else
     else
       # Not a filesystem image: GSI zips sometimes ship vbmeta.img (or a boot
       # image) next to system.img. That is not an error — skip it and keep going.
-      say "skipping $BASE.img: not an ext4/erofs filesystem (magic at 1024: $EMAGIC)"
+      # vbmeta.img is the one exception worth keeping: flashing a composed (and
+      # therefore unsigned) system.img needs a vbmeta flashed with
+      # --disable-verity --disable-verification, and the GSI zip's own vbmeta.img
+      # is the standard carrier for those flags. The build ships it beside
+      # system.img (see cmd_build); without it the device's existing vbmeta keeps
+      # hashtree-verifying system against its own descriptors and the bootloader
+      # refuses the composed image — a boot loop on A-only devices, and an
+      # automatic revert to the original OS under DSU.
+      if [ "$BASE" = "vbmeta" ]; then
+        cp -f "$IMG" "$EXTRACT_STAGE/vbmeta.img"
+        say "kept $BASE.img: the build ships it beside system.img for the --disable-verity flash"
+      else
+        say "skipping $BASE.img: not an ext4/erofs filesystem (magic at 1024: $EMAGIC)"
+      fi
       rm -f "$RAWIMG"
       continue
     fi
