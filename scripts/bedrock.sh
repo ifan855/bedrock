@@ -2507,6 +2507,26 @@ cmd_build(){
     cp -f "$vbmeta_src" "$img.vbmeta.img"
     say "shipped $(basename "$vbmeta_src") beside the image: flash it with --disable-verity --disable-verification (bedrock-flash does this automatically)"
   fi
+  # Footprint bound, made visible: the DSU loader carves the dynamic partition
+  # from super's unallocated space, so an image LARGER than the source GSI the
+  # device demonstrably DSU-boots is an install that silently fails or a boot
+  # that reverts to the original OS — the most confusing possible presentation
+  # of "not enough space". A fixed-size system partition refuses it outright.
+  # The sizing formula targets at-or-below the source; this check is the tripwire.
+  local src_img img_sz src_sz
+  src_img="$(find "$BEDROCK_CACHE/files" -maxdepth 3 -path '*/extracted/raw/system.img' -type f 2>/dev/null | head -n 1 || true)"
+  if [ -n "$src_img" ]; then
+    img_sz="$(stat -c %s "$img")"
+    src_sz="$(stat -c %s "$src_img")"
+    if [ "$img_sz" -gt "$src_sz" ]; then
+      warn "composed image is larger than the source GSI's system partition ($img_sz > $src_sz bytes)"
+      warn "  DSU will refuse the install (and read as 'boots the original OS'); a fixed-size"
+      warn "  system partition refuses the flash. The image carries a subset of the source's"
+      warn "  content — if it outgrew the source, investigate before flashing."
+    else
+      say "image footprint: $img_sz bytes (source GSI system partition: $src_sz)"
+    fi
+  fi
   local data_apps="[]"
   if [ -s "$DATAAPPS/manifest.jsonl" ]; then
     data_apps="$(jq -s '.' "$DATAAPPS/manifest.jsonl")"
@@ -3749,17 +3769,19 @@ _erofs_supports(){ # FEATURE (e.g. file-contexts) -> 0 when the installed mkfs.e
 # the authoritative labels are applied to the image afterwards by _label_image.
 _ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE
   local tool="$1" src="$2" out="$3" fsc="$4" sparse="$5"
-  # size: content + ~25% slack + 64 MiB, in 4K blocks. The slack mirrors what
-  # Google's own builders leave (~15-20% over content): enough for the inode
-  # tables, the SELinux ea blocks and fsck working space, while keeping the
-  # image at or below the source GSI's footprint. The old x1.5 estimate made
-  # composed images ~20% LARGER than the GSI they were sliced from — on a
-  # fixed-size system partition that is a flash refusal, and under DSU the
-  # loader silently refuses the install when the dynamic-partition space check
-  # fails, which looks exactly like "DSU boots the original OS".
+  # size: content + ~15% slack + 64 MiB, in 4K blocks. The slack covers the
+  # inode tables, the SELinux ea blocks and fsck working space, and keeps the
+  # image AT OR BELOW the source GSI's footprint — that bound matters: the DSU
+  # loader carves the dynamic partition from super's unallocated space, so an
+  # image larger than the GSI the device demonstrably DSU-boots is an install
+  # that silently fails or a boot that reverts to the original OS, and a
+  # fixed-size system partition is an outright flash refusal. The old x1.5
+  # estimate did exactly that (a composed image came out ~0.5 GiB larger than
+  # the 1.77-GiB Android 13 arm64 GSI it was sliced from); x1.25 was still
+  # flush against that bound on a full plan.
   local du_kb size_kb
   du_kb="$(du -sk "$src" | cut -f1)"
-  size_kb=$(( du_kb + du_kb / 4 + 65536 ))
+  size_kb=$(( du_kb + du_kb / 7 + 65536 ))
   local size_blocks=$(( size_kb / 4 ))
   local helper="$BEDROCK_TMP/apply-fs-config.$$.sh"
   local dedup
