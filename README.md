@@ -111,6 +111,7 @@ This installs bedrock into `~/.local/bin` (or `$BEDROCK_HOME/bin`) and creates `
   Neither needs root or `/dev/fuse`; `fuse2fs`/`erofsfuse` are only needed if
   you opt into the mount backend
 - `mkfs.erofs` or `make_ext4fs` for writing images
+- **optional but recommended:** `bedrock-dedup` (in `tools/`; build with `make`, needs libext2fs headers — Arch: `e2fsprogs`, Debian: `libext2fs-dev`). AOSP's builder stores the source GSI with ext4 `shared_blocks` and sparse zero regions — 2.22 GiB of content in a 1.77 GiB fs on the pinned Android 13 arm64 GSI — while a composed image written by mke2fs stores every byte physically. The utility re-maps duplicate blocks, punches holes for zero runs, sets the same feature flag and shrinks the image file; `build` runs it automatically when it is on PATH and reconciles with e2fsck afterwards (opt out with `--no-dedup`)
 - ~4 GB free disk for the GSI cache (the downloaded zip plus its extracted images and the subtrees dumped from them, held for the duration of a build)
 
 ### On a device

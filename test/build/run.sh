@@ -861,5 +861,36 @@ else
   fail "--keep-flattened-apex choice not reported"
 fi
 
+echo "-- bedrock-dedup (only when the host utility is built)"
+if command -v bedrock-dedup >/dev/null 2>&1; then
+  DIMG="$WORK/out/system-dedup.img"
+  cp "$IMG" "$DIMG"
+  if bedrock-dedup "$DIMG" >"$WORK/dedup.log" 2>&1; then
+    pass "bedrock-dedup ran clean"
+  else
+    fail "bedrock-dedup failed"; sed 's/^/    /' "$WORK/dedup.log"
+  fi
+  if e2fsck -fy "$DIMG" >/dev/null 2>&1 && e2fsck -fn "$DIMG" >/dev/null 2>&1; then
+    pass "post-dedup fsck clean"
+  else
+    fail "post-dedup fsck failed"
+  fi
+  # content spot check: the deduped image must read back identically
+  for f in system/bin/init system/build.prop system/priv-app/Settings/Settings.apk; do
+    if debugfs -R "dump /$f $WORK/dedup-check" "$DIMG" >/dev/null 2>&1 \
+       && debugfs -R "dump /$f $WORK/orig-check" "$IMG" >/dev/null 2>&1 \
+       && cmp -s "$WORK/dedup-check" "$WORK/orig-check"; then
+      pass "dedup preserved $f"
+    else
+      fail "dedup changed $f"
+    fi
+  done
+  dumpe2fs -h "$DIMG" 2>/dev/null | grep -q shared_blocks \
+    && pass "shared_blocks flag set like the source GSI" \
+    || fail "shared_blocks flag missing"
+else
+  pass "bedrock-dedup not built; skipped (see tools/)"
+fi
+
 echo
 if [ "$FAIL" = 0 ]; then echo "test/build: ALL PASS"; else echo "test/build: FAILURES"; exit 1; fi

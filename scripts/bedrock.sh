@@ -2050,7 +2050,7 @@ _parse_size(){ # STRING -> bytes on stdout; nonzero rc on garbage
 
 cmd_build(){
   local outfile="" keep_cache=0 fmt="auto" sparse=0 mode
-  local max_size_bytes="" no_odex=0 no_bundle=0 keep_flattened_apex=0
+  local max_size_bytes="" no_odex=0 no_bundle=0 keep_flattened_apex=0 no_dedup=0
   local -a ident_over=()
   # --gsi: build from the GSI the user has in front of them instead of the URLs
   # the repos pin. A URL, or a path (a zip or a bare system.img); with no
@@ -2065,6 +2065,7 @@ cmd_build(){
       --no-odex) no_odex=1; shift ;;
       --no-bundle) no_bundle=1; shift ;;
       --keep-flattened-apex) keep_flattened_apex=1; shift ;;
+      --no-dedup) no_dedup=1; shift ;;
       --max-size) max_size_bytes="$(_parse_size "${2:?--max-size needs a size (bytes, or N K/M/G)}")" \
         || die "--max-size: not a size (bytes, or N K/M/G — got '${2:-}')" \
         ; shift 2 ;;
@@ -2576,6 +2577,41 @@ cmd_build(){
     fi
     say "image footprint: ${built_sz} bytes — within --max-size (${max_size_bytes})"
   fi
+  # ---- source-shaped storage: dedup + hole punch + shrink. AOSP's image
+  # builder stores the source GSI with the ext4 shared_blocks feature and
+  # sparse zero regions — 2.22 GiB of file content in 1.77 GiB on the pinned
+  # Android 13 arm64 GSI — and a composed image written by mke2fs pays for
+  # every byte physically. bedrock-dedup (tools/, compile with `make`) walks
+  # the built image and restores the source's storage shape: duplicate blocks
+  # are re-mapped onto their first occurrence, zero runs are punched into
+  # holes, unreferenced blocks are freed, the shared_blocks flag is set —
+  # content is preserved byte for byte (holes read as zeros; labels, modes
+  # and ownership live on inodes). e2fsck reconciles the bitmaps and
+  # resize2fs -M shrinks the image file to match; on a full plan this is the
+  # difference between a 2.42 GB push and one that fits the device's DSU
+  # budget. Opt out with --no-dedup.
+  if [ "$_BUILT_FORMAT" = "ext4" ] && [ "$sparse" = 0 ] && [ "$no_dedup" = 0 ] \
+     && command -v bedrock-dedup >/dev/null 2>&1; then
+    local dedup_before dedup_after
+    dedup_before="$(stat -c %s "$img")"
+    if bedrock-dedup "$img"; then
+      e2fsck -fy "$img" >/dev/null 2>&1 || true
+      if ! e2fsck -fn "$img" >/dev/null 2>&1; then
+        rm -f "$img"
+        die "the image failed fsck after bedrock-dedup — report it, and rebuild with --no-dedup in the meantime"
+      fi
+      if command -v resize2fs >/dev/null 2>&1; then
+        resize2fs -M "$img" >/dev/null 2>&1 \
+          || warn "resize2fs -M could not shrink the image; keeping the pre-dedup size"
+      fi
+      dedup_after="$(stat -c %s "$img")"
+      say "bedrock-dedup: image file $dedup_before -> $dedup_after bytes"
+    else
+      rm -f "$img"
+      die "bedrock-dedup failed — rebuild with --no-dedup, or remove it from PATH"
+    fi
+  fi
+
   if [ "$_BUILT_FORMAT" = "ext4" ]; then
     # authoritative labeling: the grabber-declared labels from the source image,
     # then the image's own file_contexts for what bedrock added. mkfs.erofs and
@@ -4832,6 +4868,11 @@ bedrock — compose Android system images from packages. See README.md.
                            on a fully populated app set
         [--no-bundle]      do not bundle the /data APKs into the image (the
                            self-seeding factory-reset behaviour is skipped)
+        [--no-dedup]       skip bedrock-dedup (tools/, built with `make`): the
+                           host utility that re-maps duplicate blocks, punches
+                           holes for zero runs and shrinks the image to the
+                           source's storage shape; without it the image keeps
+                           the mkfs-time size
         [--gsi URL|PATH] [--gsi-sha256 HEX]
                            build from your own GSI instead of the URLs the repos
                            pin: a URL, or a path to a GSI zip or a bare system.img.
