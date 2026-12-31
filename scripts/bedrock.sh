@@ -2030,8 +2030,27 @@ _db_record_live_apps(){ # ROWS-JSON
   return 0
 }
 
+# "512M" / "2G" / bytes -> bytes. KiB-style units (1000 vs 1024): bedrock
+# targets filesystem images where every tool counts 1024, so K/M/G are
+# KiB/MiB/GiB here, matching du, mke2fs and fastboot's own arithmetic.
+_parse_size(){ # STRING -> bytes on stdout; nonzero rc on garbage
+  local s="${1^^}" n unit
+  case "$s" in
+    *KIB) n="${s%KIB}"; unit=1024 ;;
+    *MIB) n="${s%MIB}"; unit=$((1024 * 1024)) ;;
+    *GIB) n="${s%GIB}"; unit=$((1024 * 1024 * 1024)) ;;
+    *K)   n="${s%K}";   unit=1024 ;;
+    *M)   n="${s%M}";   unit=$((1024 * 1024)) ;;
+    *G)   n="${s%G}";   unit=$((1024 * 1024 * 1024)) ;;
+    *)    n="$s";       unit=1 ;;
+  esac
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' $(( n * unit ))
+}
+
 cmd_build(){
   local outfile="" keep_cache=0 fmt="auto" sparse=0 mode
+  local max_size_bytes="" no_odex=0 no_bundle=0
   local -a ident_over=()
   # --gsi: build from the GSI the user has in front of them instead of the URLs
   # the repos pin. A URL, or a path (a zip or a bare system.img); with no
@@ -2043,6 +2062,11 @@ cmd_build(){
       --cache) keep_cache=1; shift ;;
       --format) fmt="${2:?}"; shift 2 ;;
       --sparse) sparse=1; shift ;;
+      --no-odex) no_odex=1; shift ;;
+      --no-bundle) no_bundle=1; shift ;;
+      --max-size) max_size_bytes="$(_parse_size "${2:?--max-size needs a size (bytes, or N K/M/G)}")" \
+        || die "--max-size: not a size (bytes, or N K/M/G — got '${2:-}')" \
+        ; shift 2 ;;
       --allow-unpinned) _ALLOW_UNPINNED=1; shift ;;
       --no-live-apks) BEDROCK_NO_LIVE_APKS=1; shift ;;
       --identity) ident_over+=("${2:?--identity needs key=value}"); shift 2 ;;
@@ -2430,7 +2454,15 @@ cmd_build(){
   # ---- bundle /data APKs + first-boot init script into /system
   # So a standalone system.img build (and any factory reset) carries the apps
   # and seeds them into /data once on boot without overwriting later updates.
-  _seed_data_apps "$TREE" "$DATAAPPS"
+  # The /data APK bundle is what makes a standalone image self-seeding on a
+  # factory reset — and it is also hundreds of MB of payload a tight DSU budget
+  # does not have to carry. --no-bundle skips it (apps then install live or by
+  # hand); without it the bundle ships as before.
+  if [ "$no_bundle" = 1 ]; then
+    note "--no-bundle: /data APKs are not bundled into the image (install them live or by hand)"
+  else
+    _seed_data_apps "$TREE" "$DATAAPPS"
+  fi
 
   # ---- seed on-device bedrock state into the image
   # Unconditional: the configuration snapshot (world, sys-signature,
@@ -2443,6 +2475,21 @@ cmd_build(){
   # shipped these paths with builder-side defaults and no fs_config record
   # for verify/image builders to apply.
   _seed_image_state "$TREE" "$plan_sys_sig" "$INSTALLED_WORLD"
+
+  # ---- content levers for tight budgets (DSU's dynamic partition comes out of
+  # super's unallocated space, which is small on many devices). --no-odex drops
+  # every AOT cache — oat/ directories, *.odex and *.vdex: they are all
+  # derivable artifacts the device regenerates on first boot, and they routinely
+  # account for hundreds of MB across a fully populated app set. Pruned before
+  # labeling so fs_config and the SELinux pass only see what ships.
+  if [ "$no_odex" = 1 ]; then
+    local odex_dirs odex_files
+    odex_dirs="$(find "$TREE" -type d -name oat | wc -l)"
+    odex_files="$(find "$TREE" -type f \( -name '*.odex' -o -name '*.vdex' \) | wc -l)"
+    find "$TREE" -type d -name oat -prune -exec rm -rf {} + 2>/dev/null || true
+    find "$TREE" -type f \( -name '*.odex' -o -name '*.vdex' \) -delete 2>/dev/null || true
+    note "--no-odex: dropped ${odex_dirs} oat dir(s) and ${odex_files} odex/vdex file(s) — re-derived on first boot (slower first boot is expected)"
+  fi
 
   # ---- labeling + fs_config
   # The image mirrors the SOURCE's partition layout: a device-root source GSI
@@ -2479,8 +2526,20 @@ cmd_build(){
   else
     imgsrc="$TREE/system"
   fi
-  _build_image "$imgsrc" "$img" "$fmt" "$fsconfig" "$ctx" "$sparse" "$ectx"
+  _build_image "$imgsrc" "$img" "$fmt" "$fsconfig" "$ctx" "$sparse" "$ectx" "$max_size_bytes"
   [ -s "$img" ] || die "image builder produced nothing"
+  # --max-size is a promise about the device, so it is enforced on the artifact
+  # for every builder (mke2fs clamps up front; make_ext4fs and mkfs.erofs size
+  # on their own and are checked here).
+  if [ -n "$max_size_bytes" ]; then
+    local built_sz
+    built_sz="$(stat -c %s "$img")"
+    if [ "$built_sz" -gt "$max_size_bytes" ]; then
+      rm -f "$img"
+      die "composed image is ${built_sz} bytes, over --max-size ${max_size_bytes}: the device refuses an over-budget image (flashed: outright refusal; DSU: silent revert to the original OS). Rebuild with --no-odex and --no-bundle, or with a smaller plan."
+    fi
+    say "image footprint: ${built_sz} bytes — within --max-size (${max_size_bytes})"
+  fi
   if [ "$_BUILT_FORMAT" = "ext4" ]; then
     # authoritative labeling: the grabber-declared labels from the source image,
     # then the image's own file_contexts for what bedrock added. mkfs.erofs and
@@ -3767,8 +3826,8 @@ _erofs_supports(){ # FEATURE (e.g. file-contexts) -> 0 when the installed mkfs.e
 # user (or 0:0) instead of the GSI's root:shell etc. The tree's own SELinux
 # xattrs (present only where the host allowed setting them) are copied by -d;
 # the authoritative labels are applied to the image afterwards by _label_image.
-_ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE
-  local tool="$1" src="$2" out="$3" fsc="$4" sparse="$5"
+_ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE [MAX-BYTES]
+  local tool="$1" src="$2" out="$3" fsc="$4" sparse="$5" max_bytes="${6:-}"
   # size: content + ~15% slack + 64 MiB, in 4K blocks. The slack covers the
   # inode tables, the SELinux ea blocks and fsck working space, and keeps the
   # image AT OR BELOW the source GSI's footprint — that bound matters: the DSU
@@ -3782,6 +3841,23 @@ _ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE
   local du_kb size_kb
   du_kb="$(du -sk "$src" | cut -f1)"
   size_kb=$(( du_kb + du_kb / 7 + 65536 ))
+  # --max-size: a hard ceiling the user gave because the target refuses bigger
+  # images (a DSU dynamic partition is carved from super's unallocated space —
+  # a small, fixed pool on many devices — and an over-budget install fails
+  # silently, presenting as "DSU boots the original OS"). Clamp the slack down
+  # when the budget demands it; refuse loudly when the content itself cannot
+  # fit, with the levers that actually shrink content.
+  if [ -n "$max_bytes" ]; then
+    local max_kb=$(( max_bytes / 1024 ))
+    local min_kb=$(( du_kb + du_kb / 20 + 16384 ))
+    if [ "$max_kb" -lt "$min_kb" ]; then
+      die "--max-size ${max_bytes} bytes cannot hold the content: the staging tree is ${du_kb} KiB and needs at least ~${min_kb} KiB. Shrink the content: build with --no-odex (AOT caches re-derive on first boot), --no-bundle (skip the /data APK bundle), or drop app packages from the plan."
+    fi
+    if [ "$size_kb" -gt "$max_kb" ]; then
+      say "clamping image size to --max-size (${max_kb} KiB; the content-based estimate was ${size_kb} KiB)"
+      size_kb=$max_kb
+    fi
+  fi
   local size_blocks=$(( size_kb / 4 ))
   local helper="$BEDROCK_TMP/apply-fs-config.$$.sh"
   local dedup
@@ -3808,8 +3884,8 @@ _ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE
   return 0
 }
 
-_build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE] [EROFS-CONTEXTS]
-  local src="$1" out="$2" fmt="$3" fsc="$4" ctx="$5" sparse="${6:-0}" ectx="${7:-}"
+_build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE] [EROFS-CONTEXTS] [MAX-BYTES]
+  local src="$1" out="$2" fmt="$3" fsc="$4" ctx="$5" sparse="${6:-0}" ectx="${7:-}" max_bytes="${8:-}"
   _BUILT_FORMAT=""
   case "$fmt" in
     auto) fmt="ext4" ;;
@@ -3824,7 +3900,7 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE] [EROFS-CONTEXTS]
     if command -v mkfs.ext4 >/dev/null 2>&1; then
       if command -v fakeroot >/dev/null 2>&1; then
         say "building ext4 image with mkfs.ext4 -d"
-        _ext4_from_tree mkfs.ext4 "$src" "$out" "$fsc" "$sparse"
+        _ext4_from_tree mkfs.ext4 "$src" "$out" "$fsc" "$sparse" "$max_bytes"
         _BUILT_FORMAT="ext4"
         return 0
       fi
@@ -3848,7 +3924,7 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE] [EROFS-CONTEXTS]
     if command -v mke2fs >/dev/null 2>&1; then
       if command -v fakeroot >/dev/null 2>&1; then
         say "building ext4 image with mke2fs -d"
-        _ext4_from_tree mke2fs "$src" "$out" "$fsc" "$sparse"
+        _ext4_from_tree mke2fs "$src" "$out" "$fsc" "$sparse" "$max_bytes"
         _BUILT_FORMAT="ext4"
         return 0
       fi
@@ -4707,6 +4783,19 @@ bedrock — compose Android system images from packages. See README.md.
                            (an app-only plan needs no image at all). Sources and
                            their extracted images are cached for the whole build
                            and removed when it finishes; --cache keeps them
+        [--max-size SIZE]  hard ceiling on the image (bytes, or N K/M/G). The
+                           device it targets refuses over-budget images: a fixed
+                           system partition refuses the flash, and DSU - whose
+                           dynamic partition is carved from super's unallocated
+                           space, a small fixed pool - fails the install
+                           silently, which reads as "DSU boots the original OS".
+                           mke2fs clamps its sizing to fit; the artifact is
+                           checked against the ceiling for every builder
+        [--no-odex]        drop AOT caches (oat/ dirs, *.odex, *.vdex) from the
+                           image - they re-derive on first boot; hundreds of MB
+                           on a fully populated app set
+        [--no-bundle]      do not bundle the /data APKs into the image (the
+                           self-seeding factory-reset behaviour is skipped)
         [--gsi URL|PATH] [--gsi-sha256 HEX]
                            build from your own GSI instead of the URLs the repos
                            pin: a URL, or a path to a GSI zip or a bare system.img.

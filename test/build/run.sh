@@ -65,6 +65,11 @@ printf 'font stub\n' > "$FS/system/fonts/Roboto-Regular.ttf"
 printf 'jar stub\n' > "$FS/system/framework/framework.jar"
 printf 'apk stub\n' > "$FS/system/framework/com.google.android.extensions.jar"
 printf 'Settings apk stub\n' > "$FS/system/priv-app/Settings/Settings.apk"
+# AOT caches alongside the APK, the way real GSIs ship app dirs: --no-odex
+# must drop them (they re-derive on first boot), everything else keeps them.
+mkdir -p "$FS/system/priv-app/Settings/oat/arm64"
+printf 'odex stub\n' > "$FS/system/priv-app/Settings/oat/arm64/Settings.odex"
+printf 'vdex stub\n' > "$FS/system/priv-app/Settings/oat/arm64/Settings.vdex"
 printf 'SystemUI apk stub\n' > "$FS/system/system_ext/priv-app/SystemUI/SystemUI.apk"
 printf 'Launcher apk stub\n' > "$FS/system/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk"
 printf 'libc stub\n' > "$FS/system/lib64/libc.so"
@@ -753,6 +758,79 @@ else
   else
     fail "verify failed"; sed 's/^/    /' "$WORK/verify.log"
   fi
+fi
+
+echo "-- --no-odex drops AOT caches from the image"
+bash "$BEDROCK" remove native-bad >"$WORK/remove-bad.log" 2>&1 || true
+# The fixture carries an oat dir with odex/vdex under priv-app (the plan grabs
+# priv-app), so a --no-odex build must ship none of it, and the fs_config must
+# not mention the pruned paths either.
+NOODEX="$WORK/out/system-no-odex.img"
+if bash "$BEDROCK" build --no-odex -o "$NOODEX" >"$WORK/build-no-odex.log" 2>&1; then
+  pass "--no-odex build succeeded"
+else
+  fail "--no-odex build failed"; sed 's/^/    /' "$WORK/build-no-odex.log"
+fi
+if debugfs -R 'ls -l "/system/priv-app/Settings"' "$NOODEX" 2>/dev/null | grep -q "oat"; then
+  fail "--no-odex image still carries an oat dir"
+else
+  pass "--no-odex image has no oat dir"
+fi
+if debugfs -R 'ls -lR "/system/priv-app"' "$NOODEX" 2>/dev/null | grep -Eq "odex|vdex"; then
+  fail "--no-odex image still carries odex/vdex"
+else
+  pass "--no-odex image has no odex/vdex"
+fi
+if grep -qE "no-odex: dropped [1-9]" "$WORK/build-no-odex.log"; then
+  pass "--no-odex reports what it dropped"
+else
+  fail "--no-odex dropped nothing (fixture has no oat content?)"
+fi
+
+echo "-- --max-size clamps the image and is enforced"
+MAXOK="$WORK/out/system-max.img"
+if bash "$BEDROCK" build --max-size 128M -o "$MAXOK" >"$WORK/build-max.log" 2>&1; then
+  pass "--max-size build succeeded"
+else
+  fail "--max-size build failed"; sed 's/^/    /' "$WORK/build-max.log"
+fi
+if [ -s "$MAXOK" ] && [ "$(stat -c %s "$MAXOK")" -le $((128 * 1024 * 1024)) ]; then
+  pass "image within --max-size ($(stat -c %s "$MAXOK") bytes)"
+else
+  fail "image exceeds --max-size"
+fi
+MINTINY="$WORK/out/system-too-big.img"
+if bash "$BEDROCK" build --max-size 1M -o "$MINTINY" >"$WORK/build-maxtiny.log" 2>&1; then
+  fail "build with an impossible --max-size succeeded"
+else
+  if grep -q "cannot hold the content" "$WORK/build-maxtiny.log"; then
+    pass "impossible --max-size refused with content guidance"
+  else
+    fail "impossible --max-size failed for the wrong reason"; sed 's/^/    /' "$WORK/build-maxtiny.log"
+  fi
+fi
+if [ -e "$MINTINY" ]; then
+  fail "refused --max-size build left an artifact behind"
+else
+  pass "refused --max-size build leaves no artifact"
+fi
+
+echo "-- --no-bundle skips the /data APK bundle"
+NOBUNDLE="$WORK/out/system-no-bundle.img"
+if bash "$BEDROCK" build --no-bundle -o "$NOBUNDLE" >"$WORK/build-nobundle.log" 2>&1; then
+  if grep -q "no-bundle" "$WORK/build-nobundle.log"; then
+    pass "--no-bundle build succeeded with a note"
+  else
+    pass "--no-bundle build succeeded"
+  fi
+else
+  fail "--no-bundle build failed"; sed 's/^/    /' "$WORK/build-nobundle.log"
+fi
+# debugfs exits 0 even for a missing path; its output is the verdict
+if debugfs -R 'ls -l "/system/etc/bedrock/data-apps"' "$NOBUNDLE" 2>&1 | grep -q "File not found"; then
+  pass "--no-bundle image carries no data-apps bundle"
+else
+  fail "--no-bundle image still bundles data apps"
 fi
 
 echo

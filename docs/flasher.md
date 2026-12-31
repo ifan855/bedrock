@@ -93,3 +93,33 @@ not shipping it; override with `--vbmeta FILE`). Flashing vbmeta to a locked
 bootloader is refused, like every other write there. If no vbmeta.img is
 available the flasher warns with the manual command instead of proceeding
 silently.
+
+## DSU: the budget is super's unallocated space, not your storage
+
+DSU installs the image into a dynamic partition carved out of **super's
+unallocated space** — a fixed pool decided when the device was built, and a
+completely different quantity from "free space on my phone" (/data). When the
+image exceeds that pool, the install does not fail loudly: it either refuses
+to start or the boot reverts to the original OS, which reads as "DSU boots my
+old system". `adb shell lpdump` often prints nothing over plain adb (shell
+cannot read super); the DSU Sideloader's own display shows the size it can
+allocate, and bisecting with a padded source image settles it empirically:
+
+```
+cp system-gsi.img system-padded.img
+truncate -s <candidate-size> system-padded.img   # same content, bigger file
+```
+
+If the padded source stops booting at a size your composed image exceeds,
+your composed image has to come down to that budget — content, not luck:
+
+```
+bedrock build --no-odex --no-bundle --max-size 1700M -o system.img
+```
+
+`--no-odex` drops every AOT cache (re-derived on first boot; typically
+hundreds of MB on a populated app set), `--no-bundle` skips the /data APK
+bundle (install them live or by hand instead), and `--max-size` clamps the
+filesystem sizing and refuses the build — with those levers spelled out —
+when the content itself cannot fit. Never flash a device an image bigger
+than the last size you have seen it accept.
