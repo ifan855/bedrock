@@ -2050,7 +2050,7 @@ _parse_size(){ # STRING -> bytes on stdout; nonzero rc on garbage
 
 cmd_build(){
   local outfile="" keep_cache=0 fmt="auto" sparse=0 mode
-  local max_size_bytes="" no_odex=0 no_bundle=0 keep_flattened_apex=0 no_dedup=0
+  local max_size_bytes="" no_odex=0 no_bundle=0 keep_flattened_apex=0 no_dedup=0 no_avb_footer=0
   local -a ident_over=()
   # --gsi: build from the GSI the user has in front of them instead of the URLs
   # the repos pin. A URL, or a path (a zip or a bare system.img); with no
@@ -2066,6 +2066,7 @@ cmd_build(){
       --no-bundle) no_bundle=1; shift ;;
       --keep-flattened-apex) keep_flattened_apex=1; shift ;;
       --no-dedup) no_dedup=1; shift ;;
+      --no-avb-footer) no_avb_footer=1; shift ;;
       --max-size) max_size_bytes="$(_parse_size "${2:?--max-size needs a size (bytes, or N K/M/G)}")" \
         || die "--max-size: not a size (bytes, or N K/M/G — got '${2:-}')" \
         ; shift 2 ;;
@@ -2639,6 +2640,26 @@ cmd_build(){
     # make_ext4fs labeled from $ctx already; the mke2fs path needs this pass.
     _label_image "$img" "${_IMG_LAYOUT:-system-as-root}" "$TREE" "$fsconfig" "$declared_ctx" \
       || die "image labeling failed"
+  fi
+
+  # ---- AVB hashtree footer: the last image step, over the final bytes. A
+  # DSU boot mounts the system image as a standalone AVB image and cannot
+  # mount one without a footer (see _avb_footer) — this is the step that
+  # makes the image DSU-bootable at all. Opt out with --no-avb-footer when
+  # the image is only ever direct-flashed alongside the shipped vbmeta.
+  # On-device builds keep going without the footer when Android's toolset
+  # cannot produce one (no python3 there): the direct-flash path they feed
+  # does not need it, and verify reports what is missing.
+  if [ "$no_avb_footer" = 1 ]; then
+    note "--no-avb-footer: DSU cannot boot this image on a stock-vbmeta device; direct flash with the shipped vbmeta still works"
+  elif [ "$sparse" = 1 ]; then
+    warn "--sparse: skipping the AVB hashtree footer (avbtool needs a raw image) — a sparse image cannot DSU-boot; flash it directly instead"
+  else
+    local frc=0
+    _avb_footer "$img" "$TREE" || frc=$?
+    if [ "$frc" != 0 ] && [ "$_on_device" != 1 ]; then
+      die "the image has no AVB hashtree footer, and DSU cannot boot it without one (see the messages above). Install the missing piece (usually: apt install python3-cryptography), or pass --no-avb-footer when this image is only ever direct-flashed with the shipped vbmeta"
+    fi
   fi
 
   # ---- metadata + artifacts
@@ -4229,6 +4250,115 @@ _label_image(){ # IMG LAYOUT TREE FSC DECLCTX
   return 0
 }
 
+# ------------------------------------------------ AVB hashtree footer (DSU)
+# Every GSI worth the name carries one, and for DSU it is not optional.
+# A DSU boot never touches the device's vbmeta — the user is right about
+# that — but first-stage init mounts the DSU system image as a *standalone*
+# AVB image: TransformFstabForDsu (fs_mgr_fstab.cpp) gives the DSU fstab
+# entry avb_keys=/avb, and FirstStageMountVBootV2::SetUpDmVerity then loads
+# the vbmeta from the image's OWN footer (AvbHandle::LoadAndVerifyVbmeta on
+# the standalone path). An image without a footer fails that load with
+# "Failed to load offline vbmeta for /system", the /system mount is refused,
+# init panics — three boot attempts later the DSU session is abandoned and
+# the original OS boots. From the outside that reads as exactly "the image
+# does not boot", with no message anywhere saying why, and it is why content
+# fixes never moved the needle: the image was never mounted at all.
+#
+# The footer is signed with the public AOSP test key (tools/avb-testkey.pem
+# — not a secret): an unlocked device accepts an unknown key on the
+# standalone path (fs_avb.cpp: allow_verification_error) and sets up
+# dm-verity from the image's own descriptor, which is self-consistent by
+# construction. A locked device only accepts the vendor's own key, so no
+# unsigned composer can DSU-boot there — that is by design, not fixable here.
+# Direct flashing keeps the alternative: the shipped vbmeta flashed with
+# --disable-verity --disable-verification (bedrock-flash does), which makes
+# first-stage init skip standalone verification entirely.
+_avb_tool_path(){ # -> prints "avbtool<TAB>key" or nothing
+  local script_dir d
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || script_dir=""
+  for d in "$script_dir/../tools" "/system/etc/bedrock/tools" "$BEDROCK_REPOS_DIR"/*/tools; do
+    if [ -n "$d" ] && [ -f "$d/avbtool.py" ] && [ -f "$d/avb-testkey.pem" ]; then
+      printf '%s\t%s\n' "$d/avbtool.py" "$d/avb-testkey.pem"
+      return 0
+    fi
+  done
+  return 0
+}
+
+_avb_footer(){ # IMG TREE -> 0 ok, 1 skipped (tooling missing), 2 avbtool failed
+  local img="$1" tree="$2"
+  local avbtool="" key="" toolpair
+  toolpair="$(_avb_tool_path)"
+  if [ -n "$toolpair" ]; then
+    avbtool="${toolpair%%$'\t'*}"; key="${toolpair##*$'\t'}"
+  fi
+  if [ -z "$avbtool" ]; then
+    warn "tools/avbtool.py (or the synced repo's tools/) not found: the image ships WITHOUT an AVB hashtree footer"
+    warn "  DSU cannot boot a footer-less image on a device whose vbmeta still enforces verity"
+    warn "  (any stock device). Direct flash still works with the shipped vbmeta."
+    return 1
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 is missing: the image ships WITHOUT an AVB hashtree footer, and DSU cannot boot it"
+    return 1
+  fi
+  if ! python3 -c "import cryptography" >/dev/null 2>&1; then
+    warn "the python 'cryptography' module is missing (apt install python3-cryptography, or pip install cryptography):"
+    warn "  the image ships WITHOUT an AVB hashtree footer, and DSU cannot boot it on a stock device"
+    return 1
+  fi
+  # The build props travel into the vbmeta the way AOSP's do; the SPL prop is
+  # what the standalone-image rollback check compares against the running
+  # system. GSI system/build.prop often carries these only under the
+  # partition-namespaced ro.system.build.* keys (the source GSI's own footer
+  # carries all three), so fall back to the namespaced key instead of
+  # dropping the prop. (The rollback *index* the source footer carries is
+  # deliberately not mirrored: userspace standalone verification never reads
+  # it — fs_avb.cpp's read_rollback_index is a no-op returning 0.)
+  local -a props=() bps=()
+  local f v
+  while IFS= read -r f; do [ -n "$f" ] && bps+=("$f"); done < <(_build_props "$tree")
+  if [ ${#bps[@]} -gt 0 ]; then
+    v="$(_prop_get_any ro.build.version.release "${bps[@]}")"
+    [ -z "$v" ] && v="$(_prop_get_any ro.system.build.version.release "${bps[@]}")"
+    [ -n "$v" ] && props+=(--prop "com.android.build.system.os_version:$v")
+    v="$(_prop_get_any ro.build.fingerprint "${bps[@]}")"
+    [ -z "$v" ] && v="$(_prop_get_any ro.system.build.fingerprint "${bps[@]}")"
+    [ -n "$v" ] && props+=(--prop "com.android.build.system.fingerprint:$v")
+    v="$(_prop_get_any ro.build.version.security_patch "${bps[@]}")"
+    [ -z "$v" ] && v="$(_prop_get_any ro.system.build.version.security_patch "${bps[@]}")"
+    [ -n "$v" ] && props+=(--prop "com.android.build.system.security_patch:$v")
+  fi
+  # Idempotent: rebuilding onto an already-footer-ed output must not stack a
+  # second footer behind the first — erase (which truncates back to the fs)
+  # and re-add over the current bytes.
+  if [ "$(tail -c 64 "$img" 2>/dev/null | head -c 4)" = "AVBf" ]; then
+    python3 "$avbtool" erase_footer --image "$img" >/dev/null 2>&1 || true
+  fi
+  local fsz ps i rc
+  fsz="$(stat -c %s "$img")"
+  # sha256 hashtree ≈ 0.8% + vbmeta + footer + alignment. A too-small
+  # estimate fails inside avbtool before anything is written, so retry a
+  # couple of times with more room rather than guess precisely.
+  ps=$(( (fsz + fsz/128 + 262144 + 4095) / 4096 * 4096 ))
+  for i in 1 2 3; do
+    if python3 "$avbtool" add_hashtree_footer \
+        --image "$img" --partition_size "$ps" --partition_name system \
+        --key "$key" --algorithm SHA256_RSA2048 --hash_algorithm sha256 \
+        --do_not_generate_fec \
+        ${props[@]+"${props[@]}"}; then
+      local newsz; newsz="$(stat -c %s "$img")"
+      say "AVB hashtree footer: $fsz -> $newsz bytes (tree+vbmeta+footer, AOSP test key) — DSU mounts the image as a standalone AVB image"
+      return 0
+    fi
+    ps=$(( ps + 262144 ))
+  done
+  warn "avbtool add_hashtree_footer failed: the image ships WITHOUT an AVB hashtree footer"
+  warn "  DSU cannot boot a footer-less image on a stock device; direct flash with the"
+  warn "  shipped vbmeta (--disable-verity) still works"
+  return 2
+}
+
 # =================================================================== verify
 _MOUNT_TMP=""          # temp raw copy when the image was sparse
 _MOUNT_RO="ext4"       # erofs | ext4, so cleanup knows what it mounted
@@ -4422,6 +4552,19 @@ cmd_verify(){
   fi
   if [ ! -d "$SYSROOT/apex" ]; then
     warn "layout: no /system/apex directory (expected on Android 10+)"
+  fi
+  # the AVB hashtree footer every GSI carries: first-stage init mounts a DSU
+  # system image as a standalone AVB image and refuses one without a footer
+  # (see _avb_footer in the build for the full chain). The footer's magic sits
+  # at the start of the last 64 bytes of the file. On-device builds cannot
+  # produce one (no python3/avbtool on Android) — their direct-flash path does
+  # not need it, so that case reports as skipped instead of failed.
+  if [ "$(tail -c 64 "$img" 2>/dev/null | head -c 4)" = "AVBf" ]; then
+    checks+=("avb-footer")
+  elif [ "${_on_device:-0}" = 1 ]; then
+    skipped+=("avb-footer(no avbtool on Android — direct-flash only; add the footer on a PC to DSU-boot this image)")
+  else
+    fail=1; warn "bootability: no AVB hashtree footer — DSU cannot mount this image (a stock-vbmeta device refuses it; only a direct flash with a --disable-verity vbmeta can boot it)"
   fi
   # the UI is what makes an image usable, not just bootable
   if ! find "$SYSROOT" -maxdepth 4 -type d \( -name 'SystemUI' -o -name 'SystemUI*' \) 2>/dev/null | grep -q .; then
@@ -4767,6 +4910,16 @@ cmd_doctor(){
   _chk 0 "simg2img (sparse GSIs)" simg2img
   _chk 0 "fuse2fs (mount/extract/verify)" fuse2fs
   _chk 0 "debugfs (extraction fallback)" debugfs
+  # AVB footer: DSU-bootability. avbtool is vendored in tools/; it needs
+  # python3 + the cryptography module to sign.
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import cryptography" >/dev/null 2>&1 \
+     && [ -n "$(_avb_tool_path)" ]; then
+    printf '  ok      avbtool + cryptography (AVB hashtree footer — DSU)\n'
+    out+='{"check": "avbtool+cryptography (AVB footer)", "ok": true},'
+  else
+    printf '  missing avb footer signing (python3, python cryptography module, tools/avbtool.py) — images build WITHOUT an AVB hashtree footer and DSU cannot boot them on a stock device\n'
+    out+='{"check": "avbtool+cryptography (AVB footer)", "ok": false},'
+  fi
   # image builders (any one)
   if command -v make_ext4fs >/dev/null 2>&1 || command -v mkfs.erofs >/dev/null 2>&1 \
      || { command -v mke2fs >/dev/null 2>&1 && command -v fakeroot >/dev/null 2>&1; }; then

@@ -67,19 +67,40 @@ bedrock flash --force system.img       # override the lock-state refusals
 
 ## Verified boot: why the flasher flashes vbmeta
 
-A composed system.img carries no AVB signatures. A device whose vbmeta
-hashtree-verifies the system partition therefore refuses it — and the failure
-is exactly the confusing one this file exists to prevent:
+Verified boot enters twice, and the two paths need different things.
+
+**DSU: the image carries its own AVB footer.** A DSU boot never touches the
+device's vbmeta, but first-stage init mounts the DSU system image as a
+*standalone* AVB image — `TransformFstabForDsu` puts `avb_keys=/avb` on the
+DSU fstab entry, and `FirstStageMountVBootV2::SetUpDmVerity` loads the vbmeta
+from **the image's own footer** (the `AVBf` magic at the end of the file). An
+image without one fails `LoadAndVerifyVbmeta`, logs
+`Failed to load offline vbmeta for /system`, and the /system mount is
+refused: init panics, three boot attempts later the DSU session is abandoned,
+and the device boots the original OS. From the outside that is exactly
+"the image doesn't boot", with no message anywhere saying why — which is why
+content fixes (labels, ownership, layout, size) never moved the needle: the
+image was never mounted at all. Every GSI you have ever DSU'd carries such a
+footer (AOSP appends one when it builds the image), and `bedrock build`
+appends one now too — vendored `tools/avbtool.py`, the public AOSP test key,
+a sha256 hashtree like the source GSI's, ~1.2% size overhead. On an unlocked
+device the test key is tolerated (`allow_verification_error` in
+`fs_mgr/libfs_avb/fs_avb.cpp`) and dm-verity runs off the image's own,
+self-consistent hashtree. On a **locked** device only the vendor's own key
+is accepted, so no unsigned composer can DSU-boot there — by design.
+(On-device builds cannot run avbtool — Android has no python3 — so they ship
+without the footer for their direct-flash path; add it on a PC to DSU-boot
+such an image, which `verify` reports as a skip.)
+
+**Direct flash: disable verified boot at flash time.** The footer's key is
+not the device vendor's, so a bootloader whose vbmeta hashtree-verifies the
+system partition refuses the image no matter how correct the content is:
 
 - **flashed:** the bootloader rejects the partition; on an A-only device that
   is a boot loop, on A/B devices the bootloader falls back to the other slot;
-- **DSU:** the loader installs the image, the boot fails the same way, and the
-  device silently reverts to the original OS — which reads as "DSU boots my
-  old system", not as an error.
 
-No image-content fix changes this; the labels, ownership and layout can be
-perfect and the image still never mounts. The standard GSI recipe is to flash
-a vbmeta with the disable flags alongside the system image:
+The standard GSI recipe is to flash a vbmeta with the disable flags alongside
+the system image:
 
 ```
 fastboot flash vbmeta vbmeta.img --disable-verity --disable-verification
