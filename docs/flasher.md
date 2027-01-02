@@ -94,24 +94,39 @@ bootloader is refused, like every other write there. If no vbmeta.img is
 available the flasher warns with the manual command instead of proceeding
 silently.
 
-## DSU: the budget is super's unallocated space, not your storage
+## DSU: the budget is /data free space minus one super, not super's leftovers
 
-DSU installs the image into a dynamic partition carved out of **super's
-unallocated space** — a fixed pool decided when the device was built, and a
-completely different quantity from "free space on my phone" (/data). When the
-image exceeds that pool, the install does not fail loudly: it either refuses
-to start or the boot reverts to the original OS, which reads as "DSU boots my
-old system". `adb shell lpdump` often prints nothing over plain adb (shell
-cannot read super); the DSU Sideloader's own display shows the size it can
-allocate, and bisecting with a padded source image settles it empirically:
+A **default** DSU install does not touch super at all: `gsid` writes the
+image into `/data/gsi/dsu/` as a fiemap-backed image and maps it through
+dm-linear at boot (that is what `IImageManager::Open("dsu/…")` in
+first-stage init mounts). The install's space check (AOSP
+`system/gsid/partition_installer.cpp`, `PerformSanityChecks`) is:
 
 ```
-cp system-gsi.img system-padded.img
-truncate -s <candidate-size> system-padded.img   # same content, bigger file
+free(/data)  >  image size + super partition size
 ```
 
-If the padded source stops booting at a size your composed image exceeds,
-your composed image has to come down to that budget — content, not luck:
+The extra full super's worth of free space is deliberate — reserving it keeps
+a DSU session from disabling virtual A/B snapshots. `getprop ro.boot.dynamic_partitions`
+and `ls -l /dev/block/by-name/super` tell you the super size; `df /data`
+(or the storage screen) the free space. When the image crosses that budget,
+the install does not fail loudly either: gsid refuses it, the loader's
+progress simply ends, and the next boot is the original OS — which reads as
+"DSU boots my old system", not as an error.
+
+Two consequences worth internalizing:
+
+- **The image's *apparent* size is the budget**, nothing smaller. `adb push`
+  materializes holes into real zeros, and the DSU loader creates the backing
+  image at the pushed file's size — a hole-punched file that `du` reports as
+  1.6 GB still installs as a 2.4 GB image. Only shrinking the *filesystem*
+  helps; bedrock's build does that with `resize2fs -M` (see the
+  `_mke2fs_dedup_flags` comment in scripts/bedrock.sh for the flex_bg trap
+  that used to make that step a silent no-op).
+- **A device that DSU-boots the source GSI accepts anything at or below the
+  source's own footprint** — and nothing larger is guaranteed. Composed
+  images are therefore held to the source GSI's system partition size (the
+  build checks and says so). If the content cannot fit under it:
 
 ```
 bedrock build --no-odex --no-bundle --max-size 1700M -o system.img
@@ -123,3 +138,17 @@ bundle (install them live or by hand instead), and `--max-size` clamps the
 filesystem sizing and refuses the build — with those levers spelled out —
 when the content itself cannot fit. Never flash a device an image bigger
 than the last size you have seen it accept.
+
+Some loaders and installs do go to other places — external storage (an SD/USB
+install dir, which gsid also accepts) or, on some devices, a dynamic partition
+carved out of super's unallocated space; the budget above is the common case
+and the one a stock loader hits. Bisecting empirically still works:
+
+```
+cp system-gsi.img system-padded.img
+truncate -s <candidate-size> system-padded.img   # same content, bigger file
+```
+
+If the padded source stops installing/booting at a size your composed image
+exceeds, your composed image has to come down to that budget — content, not
+luck.

@@ -2573,7 +2573,7 @@ cmd_build(){
     built_sz="$(stat -c %s "$img")"
     if [ "$built_sz" -gt "$max_size_bytes" ]; then
       rm -f "$img"
-      die "composed image is ${built_sz} bytes, over --max-size ${max_size_bytes}: the device refuses an over-budget image (flashed: outright refusal; DSU: silent revert to the original OS). Rebuild with --no-odex and --no-bundle, or with a smaller plan."
+      die "composed image is ${built_sz} bytes, over --max-size ${max_size_bytes}: the device refuses an over-budget image (flashed: outright refusal; DSU: the install never completes and the next boot is the original OS). Rebuild with --no-odex and --no-bundle, or with a smaller plan."
     fi
     say "image footprint: ${built_sz} bytes — within --max-size (${max_size_bytes})"
   fi
@@ -2587,12 +2587,19 @@ cmd_build(){
   # holes, unreferenced blocks are freed, the shared_blocks flag is set —
   # content is preserved byte for byte (holes read as zeros; labels, modes
   # and ownership live on inodes). e2fsck reconciles the bitmaps and
-  # resize2fs -M shrinks the image file to match; on a full plan this is the
-  # difference between a 2.42 GB push and one that fits the device's DSU
-  # budget. Opt out with --no-dedup.
+  # resize2fs -M shrinks the filesystem to the content minimum.
+  #
+  # What actually counts for a DSU install is the FILESYSTEM SIZE (the image's
+  # apparent size): adb push and every DSU loader materialize holes back into
+  # zeros, so hole-punched files save host disk, not the device's install
+  # budget. The budget itself is gsid's: a default DSU install is /data-backed
+  # (fiemap), and it refuses unless free(/data) > image size + one full super
+  # partition (VAB reservation) — see docs/flasher.md. The dedup remaps help
+  # there (freed blocks are what lets resize2fs -M shrink further); the hole
+  # punching only makes the file on the PC smaller. Opt out with --no-dedup.
   if [ "$_BUILT_FORMAT" = "ext4" ] && [ "$sparse" = 0 ] && [ "$no_dedup" = 0 ] \
      && command -v bedrock-dedup >/dev/null 2>&1; then
-    local dedup_before dedup_after
+    local dedup_before dedup_after rsz_before
     dedup_before="$(stat -c %s "$img")"
     if bedrock-dedup "$img"; then
       e2fsck -fy "$img" >/dev/null 2>&1 || true
@@ -2601,8 +2608,22 @@ cmd_build(){
         die "the image failed fsck after bedrock-dedup — report it, and rebuild with --no-dedup in the meantime"
       fi
       if command -v resize2fs >/dev/null 2>&1; then
+        rsz_before="$(stat -c %s "$img")"
         resize2fs -M "$img" >/dev/null 2>&1 \
           || warn "resize2fs -M could not shrink the image; keeping the pre-dedup size"
+        if [ "$(stat -c %s "$img")" = "$rsz_before" ]; then
+          # resize2fs also exits 0 on "The filesystem is already N (4k)
+          # blocks long. Nothing to do!" — a silent no-op. flex_bg + the
+          # auto-sized inode tables mkfs lays down trigger exactly that
+          # (calculate_minimum_resize_size returns the current size), which
+          # is why _mke2fs_dedup_flags disables flex_bg; this tripwire
+          # notices if a future mkfs default ever brings the trap back and
+          # the image starts shipping oversized again.
+          if dumpe2fs -h "$img" 2>/dev/null | \
+             awk '/^Block count:/{t=$3} /^Free blocks:/{f=$3} END{exit !(t>0 && f*50>t)}'; then
+            warn "resize2fs -M shrank nothing although the filesystem is over 2% free — the image ships larger than the content needs, and an over-budget image is exactly what a DSU install refuses. Report this (see _mke2fs_dedup_flags)."
+          fi
+        fi
       fi
       dedup_after="$(stat -c %s "$img")"
       say "bedrock-dedup: image file $dedup_before -> $dedup_after bytes"
@@ -2638,12 +2659,17 @@ cmd_build(){
     cp -f "$vbmeta_src" "$img.vbmeta.img"
     say "shipped $(basename "$vbmeta_src") beside the image: flash it with --disable-verity --disable-verification (bedrock-flash does this automatically)"
   fi
-  # Footprint bound, made visible: the DSU loader carves the dynamic partition
-  # from super's unallocated space, so an image LARGER than the source GSI the
-  # device demonstrably DSU-boots is an install that silently fails or a boot
-  # that reverts to the original OS — the most confusing possible presentation
-  # of "not enough space". A fixed-size system partition refuses it outright.
-  # The sizing formula targets at-or-below the source; this check is the tripwire.
+  # Footprint bound, made visible. The image's apparent size is what a DSU
+  # install has to budget for (adb push materializes holes, so du-style
+  # "allocated" numbers and hole-punched files do not reduce it — only
+  # shrinking the filesystem does, which is what the resize2fs -M step above
+  # is for). A default DSU install is /data-backed and gsid refuses it unless
+  # free(/data) > image size + one full super partition; a device that
+  # DSU-boots the source GSI therefore accepts any image at or below the
+  # source's own footprint and nothing larger is guaranteed. An over-budget
+  # install fails before any boot — the next boot is the original OS, the
+  # most confusing possible presentation of "not enough space". A fixed-size
+  # system partition refuses the flash outright. This check is the tripwire.
   local src_img img_sz src_sz
   src_img="$(find "$BEDROCK_CACHE/files" -maxdepth 3 -path '*/extracted/raw/system.img' -type f 2>/dev/null | head -n 1 || true)"
   if [ -n "$src_img" ]; then
@@ -2651,9 +2677,10 @@ cmd_build(){
     src_sz="$(stat -c %s "$src_img")"
     if [ "$img_sz" -gt "$src_sz" ]; then
       warn "composed image is larger than the source GSI's system partition ($img_sz > $src_sz bytes)"
-      warn "  DSU will refuse the install (and read as 'boots the original OS'); a fixed-size"
-      warn "  system partition refuses the flash. The image carries a subset of the source's"
-      warn "  content — if it outgrew the source, investigate before flashing."
+      warn "  DSU refuses the install (free(/data) must exceed image + super size) and it reads as"
+      warn "  'boots the original OS'; a fixed-size system partition refuses the flash. The image"
+      warn "  carries a subset of the source's content — if it outgrew the source, investigate"
+      warn "  before flashing."
     else
       say "image footprint: $img_sz bytes (source GSI system partition: $src_sz)"
     fi
@@ -3080,6 +3107,11 @@ _label_and_fsconfig(){ # TREE FS_CONFIG_OUT LAYOUT("device-root"|"system-as-root
         norule=$((norule + 1))
       fi
       [ -n "$label" ] || label="u:object_r:system_file:s0"
+      # The tree xattr is a pre-pass for mkfs.ext4 -d's copy; the authoritative
+      # pass is _label_image's debugfs ea_set, which runs on every fs_config
+      # path (= every tree path) after mkfs and writes the value NUL-terminated
+      # the way AOSP stores it — so this setfattr's value need not be (and,
+      # since setfattr takes text, cannot be) NUL-terminated itself.
       setfattr -n security.selinux -v "$label" "$f" 2>/dev/null || unlabeled=$((unlabeled + 1))
     fi
   done < <(find "$tree" -mindepth 1)
@@ -3824,20 +3856,45 @@ _apply_fs_config_to_tree(){ # FSC ROOT — runs *inside* fakeroot for the mke2fs
   fi
 }
 
-# e2fsprogs >= 1.47 enables orphan_file + metadata_csum_seed by default.
-# orphan_file needs a kernel >= 5.15 to mount — a Treble device on 4.14/4.19/5.10
-# cannot mount such an image at all. Probe once: when the installed mke2fs knows
-# the features, disable them explicitly; older mke2fs rejects unknown -O entries,
-# so never pass them blindly.
+# Match the SOURCE GSI's on-disk ext4 format, not the host mkfs's defaults.
+# dumpe2fs -h on the pinned Android 13 arm64 GSI shows what it carries:
+#   ext_attr dir_index filetype extent sparse_super large_file huge_file
+#   uninit_bg dir_nlink extra_isize shared_blocks
+# — no 64bit, no flex_bg, no metadata_csum, no resize_inode, no orphan_file,
+# no metadata_csum_seed, no journal (AOSP's images have shipped this feature
+# set for years). A modern distro mkfs.ext4 enables every one of those
+# extras by default. Disabling them matters twice over:
+#
+#   a) orphan_file needs a kernel with orphan-file support (Linux 6.6) to
+#      mount — a Treble device on 4.14/4.19/5.10/5.15 refuses the image
+#      outright. The other extras are old enough for any Treble kernel, but
+#      a device that demonstrably mounts the source GSI should meet *no*
+#      on-disk feature it has never seen: bit-compatible metadata semantics
+#      is the only compatibility guarantee a prebuilt composer can make.
+#
+#   b) resize2fs -M. With flex_bg + the auto-sized inode tables mkfs lays
+#      down, calculate_minimum_resize_size() returns the CURRENT size and
+#      resize2fs exits with "The filesystem is already N (4k) blocks long.
+#      Nothing to do!" — rc 0, no shrink, nothing visible unless you look.
+#      The image then ships at the sizing formula's ceiling (content*1.143
+#      + 64 MiB) instead of the content minimum: ~25% larger than the source
+#      GSI, comfortably over DSU's install budget on devices where the
+#      source itself only just fits (gsid refuses an install unless
+#      free(/data) > image + one full super partition; see docs/flasher.md).
+#      Without flex_bg the same tree, same inodes, shrinks on the spot
+#      (measured: 160123 -> 127898 blocks).
+#
+# Probe, never guess: older mke2fs rejects unknown -O entries outright, so
+# fall back to the features the installed mke2fs does know (flex_bg/64bit/
+# metadata_csum/resize_inode are 1.43-era; orphan_file/metadata_csum_seed are
+# 1.47-era and only need disabling on mke2fs new enough to default them).
 _mke2fs_dedup_flags(){ # -> prints mke2fs -O flags or ""
-  # a: e2fsprogs >= 1.47 enables orphan_file + metadata_csum_seed by default.
-  #    orphan_file needs a kernel >= 5.15 to mount — a Treble device on
-  #    4.14/4.19/5.10 cannot mount such an image at all. Probe, never guess:
-  #    older mke2fs rejects unknown -O entries outright.
   local probe
   probe="$(mktemp -d)/probe.img"
-  if mke2fs -q -F -t ext4 -b 1024 -O '^orphan_file,^metadata_csum_seed' "$probe" 1024 >/dev/null 2>&1; then
-    printf '%s' '-O ^orphan_file,^metadata_csum_seed'
+  if mke2fs -q -F -t ext4 -b 1024 -O '^orphan_file,^metadata_csum_seed,^flex_bg,^64bit,^metadata_csum,^resize_inode' "$probe" 1024 >/dev/null 2>&1; then
+    printf '%s' '-O ^orphan_file,^metadata_csum_seed,^flex_bg,^64bit,^metadata_csum,^resize_inode'
+  elif mke2fs -q -F -t ext4 -b 1024 -O '^flex_bg,^64bit,^metadata_csum,^resize_inode' "$probe" 1024 >/dev/null 2>&1; then
+    printf '%s' '-O ^flex_bg,^64bit,^metadata_csum,^resize_inode'
   fi
   rm -rf "$(dirname "$probe")" 2>/dev/null || true
 }
@@ -3914,9 +3971,10 @@ _ext4_from_tree(){ # TOOL SRC OUT FS_CONFIG SPARSE [MAX-BYTES]
   du_kb="$(du -sk "$src" | cut -f1)"
   size_kb=$(( du_kb + du_kb / 7 + 65536 ))
   # --max-size: a hard ceiling the user gave because the target refuses bigger
-  # images (a DSU dynamic partition is carved from super's unallocated space —
-  # a small, fixed pool on many devices — and an over-budget install fails
-  # silently, presenting as "DSU boots the original OS"). Clamp the slack down
+  # images (a DSU install is /data-backed and gsid refuses it unless
+  # free(/data) > image + one full super partition; a fixed-size system
+  # partition refuses the flash outright). An over-budget install fails
+  # silently, presenting as "DSU boots the original OS". Clamp the slack down
   # when the budget demands it; refuse loudly when the content itself cannot
   # fit, with the levers that actually shrink content.
   if [ -n "$max_bytes" ]; then
@@ -4060,8 +4118,13 @@ _build_image(){ # SRCDIR OUT FORMAT FS_CONFIG CONTEXTS [SPARSE] [EROFS-CONTEXTS]
 #   3. the system_file default.
 # This is what makes an unprivileged build bootable on an enforcing device:
 # without it every inode is unlabeled and init cannot even exec itself.
-# The values are written without a trailing NUL byte (debugfs takes the
-# context as a string argument); the kernel and libselinux handle both forms.
+# Values are written with debugfs's \000 escape so the xattr carries the
+# trailing NUL exactly the way AOSP's image builders (e2fsdroid, make_ext4fs)
+# and the source GSI store it — security.selinux is a C string on disk. The
+# kernel's security_context_to_sid_core() is length-aware and would parse a
+# NUL-less value too, but byte-matching the source leaves nothing to chance
+# on kernels and userspace that assume the terminator (and `verify` checks
+# it, so a regression cannot ship silently).
 _label_image(){ # IMG LAYOUT TREE FSC DECLCTX
   local img="$1" layout="$2" tree="$3" fsc="$4" declctx="$5"
   local -A DCTX=()
@@ -4102,7 +4165,7 @@ _label_image(){ # IMG LAYOUT TREE FSC DECLCTX
     # carries), and declared via the root-layer grab's "." entry
     if [ "$layout" = "device-root" ]; then
       c="${DCTX[.]:-u:object_r:rootfs:s0}"
-      printf 'ea_set "/" security.selinux "%s"\n' "$c"
+      printf 'ea_set "/" security.selinux "%s\\000"\n' "$c"
     fi
     while read -r p uid gid mode rest; do
       [ -n "$p" ] || continue
@@ -4126,7 +4189,7 @@ _label_image(){ # IMG LAYOUT TREE FSC DECLCTX
         c="u:object_r:system_file:s0"
         defaulted=$((defaulted + 1))
       fi
-      printf 'ea_set "%s" security.selinux "%s"\n' "$p" "$c"
+      printf 'ea_set "%s" security.selinux "%s\\000"\n' "$p" "$c"
       labeled=$((labeled + 1))
     done < "$fsc"
   } > "$script"
@@ -4290,16 +4353,29 @@ cmd_verify(){
       rm -f "$ctxfile"; ctxfile=""
     fi
   fi
-  local badlabel=0
+  local badlabel=0 nonul=0 vtmp
+  vtmp="$(mktemp)"
   if command -v getfattr >/dev/null 2>&1; then
     while IFS= read -r f; do
       [ -n "$f" ] || continue
       local got ipath
-      got="$( (getfattr -n security.selinux --only-values "$f" 2>/dev/null || true) | tr -d '\n')"
+      getfattr -n security.selinux --only-values "$f" >"$vtmp" 2>/dev/null || true
+      got="$(tr -d '\n' <"$vtmp")"
       if [ -z "$got" ]; then
         missing=$((missing + 1))
         if [ "$missing" -le 10 ]; then warn "no SELinux label: ${f#"$mnt"}"; fi
         continue
+      fi
+      # security.selinux is a C string on disk: AOSP's image builders and the
+      # source GSI both store the context NUL-terminated. Bash command
+      # substitution strips NUL bytes (so `got` above can never see it), hence
+      # this check on the raw tail of the value. The kernel tolerates a
+      # NUL-less value, but matching AOSP exactly is the guarantee a composed
+      # image wants — and without this check, the difference is invisible to
+      # every other comparison in this verify pass.
+      if [ "$(tail -c1 "$vtmp" 2>/dev/null | od -An -tx1 | tr -d ' \n')" != "00" ]; then
+        nonul=$((nonul + 1))
+        if [ "$nonul" -le 10 ]; then warn "SELinux label not NUL-terminated (AOSP stores contexts with a trailing NUL): ${f#"$mnt"}"; fi
       fi
       if [ "$DEVROOT" = 1 ]; then
         ipath="${f#"$mnt"}"
@@ -4311,7 +4387,11 @@ cmd_verify(){
         if [ "$badlabel" -le 10 ]; then warn "wrong label: $ipath is $got, the image's file_contexts says ${EXPECT[$ipath]}"; fi
       fi
     done < <(find "$mnt" -mindepth 1 -type f)
+    rm -f "$vtmp"
     if [ "$missing" -gt 0 ]; then fail=1; warn "$missing file(s) lack a security.selinux label"; fi
+    if [ "$nonul" -gt 0 ]; then
+      fail=1; warn "$nonul label(s) are not NUL-terminated — the kernel parses them, but AOSP, the source GSI and anything assuming a C string do not have to"
+    fi
     if [ "$badlabel" -gt 0 ]; then
       fail=1; warn "$badlabel file(s) carry a label their own file_contexts does not assign"
     fi

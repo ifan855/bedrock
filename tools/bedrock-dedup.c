@@ -95,16 +95,30 @@ typedef struct { ext2_ino_t ino; blk64_t lblk; blk64_t phys; uint8_t hash[32];
 
 static mapping *maps = NULL;
 static size_t nmaps = 0, maps_cap = 0;
-static struct { uint8_t hash[32]; blk64_t phys; } *canon = NULL;
+
+/* Canonical-block table and free-candidate table are APPENDED to while the
+ * image is scanned and sorted once, right before their first lookup: the
+ * original insertion-sort-on-add was O(n^2) over ~500k blocks on a full
+ * system image — minutes of pure memmove. (Sorted-order among equal-hash
+ * entries is arbitrary; the content is identical by definition of the hash,
+ * so which duplicate becomes canonical does not matter.) */
+typedef struct { uint8_t hash[32]; blk64_t phys; } canonent;
+static canonent *canon = NULL;
 static size_t ncanon = 0, canon_cap = 0;
+
 struct free_cand { blk64_t phys; size_t refs; };
 static struct free_cand *freed_cand = NULL;
-static size_t nfreed_cand = 0;
+static size_t nfreed_cand = 0, freed_cand_cap = 0;
 
 static uint64_t stat_logical = 0, stat_remapped = 0, stat_freed = 0, stat_punched = 0;
 static unsigned touched_inodes = 0;
 
 static uint8_t ZERO_HASH[32];          /* sha256 of one zero block */
+
+static int canon_cmp(const void *pa, const void *pb)
+{
+	return memcmp(((const canonent *)pa)->hash, ((const canonent *)pb)->hash, 32);
+}
 
 static int canon_find(const uint8_t *h, blk64_t *out)
 {
@@ -124,18 +138,20 @@ static void canon_add(const uint8_t *h, blk64_t phys)
 		canon = realloc(canon, canon_cap * sizeof(*canon));
 		if (!canon) { fprintf(stderr, "bedrock-dedup: out of memory\n"); exit(1); }
 	}
-	canon[ncanon].phys = phys;
 	memcpy(canon[ncanon].hash, h, 32);
+	canon[ncanon].phys = phys;
 	ncanon++;
-	size_t i = ncanon - 1;
-	while (i > 0 && memcmp(canon[i-1].hash, canon[i].hash, 32) > 0) {
-		struct { uint8_t hash[32]; blk64_t phys; } t;
-		t.hash[0] = 0; t.phys = 0;
-		memcpy(t.hash, canon[i-1].hash, 32); t.phys = canon[i-1].phys;
-		memcpy(canon[i-1].hash, canon[i].hash, 32); canon[i-1].phys = canon[i].phys;
-		memcpy(canon[i].hash, t.hash, 32); canon[i].phys = t.phys;
-		i--;
+}
+/* sort, then drop duplicate hashes (keep one entry per unique content) */
+static void canon_finalize(void)
+{
+	size_t w, r;
+	qsort(canon, ncanon, sizeof(canonent), canon_cmp);
+	for (w = 0, r = 0; r < ncanon; r++) {
+		if (w && memcmp(canon[w-1].hash, canon[r].hash, 32) == 0) continue;
+		canon[w++] = canon[r];
 	}
+	ncanon = w;
 }
 static void maps_add(ext2_ino_t ino, blk64_t lblk, blk64_t phys, const uint8_t *h, unsigned char zero)
 {
@@ -149,7 +165,41 @@ static void maps_add(ext2_ino_t ino, blk64_t lblk, blk64_t phys, const uint8_t *
 	nmaps++;
 }
 
-/* register (delta 0) or refcount (delta +1) a physical block */
+static int cand_cmp(const void *pa, const void *pb)
+{
+	const struct free_cand *a = pa, *b = pb;
+	return (a->phys < b->phys) ? -1 : (a->phys > b->phys);
+}
+
+/* register a physical block (delta 0: mark it exists). Append-only; call
+ * cand_finalize() before the first delta lookup */
+static void cand_register(blk64_t phys)
+{
+	if (nfreed_cand == freed_cand_cap) {
+		freed_cand_cap = freed_cand_cap ? freed_cand_cap * 2 : 65536;
+		freed_cand = realloc(freed_cand, freed_cand_cap * sizeof(*freed_cand));
+		if (!freed_cand) { fprintf(stderr, "bedrock-dedup: out of memory\n"); exit(1); }
+	}
+	freed_cand[nfreed_cand].phys = phys;
+	freed_cand[nfreed_cand].refs = 0;
+	nfreed_cand++;
+}
+static void cand_finalize(void)
+{
+	size_t w, r;
+	qsort(freed_cand, nfreed_cand, sizeof(*freed_cand), cand_cmp);
+	for (w = 0, r = 0; r < nfreed_cand; r++) {
+		if (w && freed_cand[w-1].phys == freed_cand[r].phys) {
+			freed_cand[w-1].refs += freed_cand[r].refs;
+			continue;
+		}
+		freed_cand[w++] = freed_cand[r];
+	}
+	nfreed_cand = w;
+}
+
+/* adjust a physical block's refcount (delta +1/-1). Sorted-array lookup;
+ * a miss is ignored exactly like the delta paths always have. */
 static void cand_ref(blk64_t phys, int delta)
 {
 	size_t lo = 0, hi = nfreed_cand;
@@ -158,15 +208,6 @@ static void cand_ref(blk64_t phys, int delta)
 		if (freed_cand[m].phys < phys) lo = m + 1;
 		else if (freed_cand[m].phys > phys) hi = m;
 		else { freed_cand[m].refs += delta; return; }
-	}
-	if (delta != 0) return;
-	freed_cand = realloc(freed_cand, (nfreed_cand + 1) * sizeof(*freed_cand));
-	if (!freed_cand) { fprintf(stderr, "bedrock-dedup: out of memory\n"); exit(1); }
-	freed_cand[nfreed_cand].phys = phys;
-	freed_cand[nfreed_cand].refs = 0;
-	nfreed_cand++;
-	for (size_t k = nfreed_cand - 1; k > 0 && freed_cand[k-1].phys > freed_cand[k].phys; k--) {
-		struct free_cand t = freed_cand[k-1]; freed_cand[k-1] = freed_cand[k]; freed_cand[k] = t;
 	}
 }
 
@@ -393,16 +434,15 @@ int main(int argc, char **argv)
 		nmaps, (double)stat_logical / 1073741824.0);
 
 	/* ---- canonical block per content hash (dedup) ---- */
-	for (size_t i = 0; i < nmaps; i++) {
-		blk64_t c;
-		if (!canon_find(maps[i].hash, &c))
-			canon_add(maps[i].hash, maps[i].phys);
-	}
+	for (size_t i = 0; i < nmaps; i++)
+		canon_add(maps[i].hash, maps[i].phys);
+	canon_finalize();
 	fprintf(stderr, "bedrock-dedup: %zu unique content hash(es)\n", ncanon);
 
 	/* ---- register every original physical block ---- */
 	for (size_t i = 0; i < nmaps; i++)
-		cand_ref(maps[i].phys, 0);
+		cand_register(maps[i].phys);
+	cand_finalize();
 
 	/* ---- pass 2: re-map duplicate blocks onto their canonical block ---- */
 	size_t i = 0;
