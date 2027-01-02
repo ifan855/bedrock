@@ -1,0 +1,34 @@
+# bedrock package file — see README.md (Package files)
+
+schema = 1
+
+[package]
+name        = "bedrock-avb"
+description = "AVB hashtree footer signer (bedrock-avb) — what makes images DSU-bootable"
+license     = "GPL-3.0-or-later"
+
+[[version]]
+id      = "1.0.0"
+depends = []
+
+# What lands in the image: a prebuilt freestanding arm64 binary at the path
+# `bedrock build` looks in (/system/etc/bedrock/tools) plus its source for
+# audit and rebuild. On-device builds have no python and no compiler — the
+# prebuilt is the only way an on-device bedrock can sign the image it
+# composes. The binary's exec bit travels through the github archive (cp -p),
+# since git tracks it as executable.
+# Deliberately unpinned, like the bedrock/bedrock-flasher packages: the
+# grab is bedrock fetching itself, and any sha256 here would have to be
+# updated by the commit that changes the file — a hash that cannot be
+# computed before the file it pins exists.
+[[version.grab]]
+source       = { kind = "github", url = "https://github.com/ifan855/bedrock" }
+from         = "tools/bedrock-avb.aarch64"
+to           = "/system/etc/bedrock/tools/bedrock-avb"
+args         = { ref = "main" }
+
+[[version.grab]]
+source       = { kind = "github", url = "https://github.com/ifan855/bedrock" }
+from         = "tools/bedrock-avb.c"
+to           = "/system/etc/bedrock/tools/bedrock-avb.c"
+args         = { ref = "main" }

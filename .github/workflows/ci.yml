@@ -14,13 +14,32 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y jq git curl e2fsprogs fuse2fs attr fakeroot unzip zip erofs-utils selinux-utils python3 python3-cryptography
+          sudo apt-get install -y jq git curl e2fsprogs fuse2fs attr fakeroot unzip zip erofs-utils selinux-utils
 
       - name: Syntax check every script
         run: |
           bash -n scripts/bedrock.sh
           bash -n scripts/bedrock-flash.sh
           for f in grabbers/*.sh; do bash -n "$f"; done
+
+      - name: AVB footer tool: build, sign, verify, erase
+        run: |
+          make -C tools bedrock-avb
+          head -c 3000000 /dev/urandom > /tmp/avb-fixture.img
+          tools/bedrock-avb sign --image /tmp/avb-fixture.img \
+            --prop com.android.build.system.os_version:13 \
+            --prop com.android.build.system.security_patch:2023-04-05
+          tools/bedrock-avb verify --image /tmp/avb-fixture.img
+          tools/bedrock-avb erase --image /tmp/avb-fixture.img
+          test "$(stat -c %s /tmp/avb-fixture.img)" = 3000000
+          # a flipped byte anywhere must fail verification
+          tools/bedrock-avb sign --image /tmp/avb-fixture.img >/dev/null
+          python3 -c "
+            b = bytearray(open('/tmp/avb-fixture.img','rb').read())
+            b[1000] ^= 0xff
+            open('/tmp/avb-fixture.img','wb').write(b)"
+          if tools/bedrock-avb verify --image /tmp/avb-fixture.img >/dev/null 2>&1; then
+            echo "corruption not detected"; exit 1; fi
 
       - name: Package schema + resolver smoke test (offline)
         run: bash test/repo/run.sh

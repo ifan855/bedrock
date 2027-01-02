@@ -2647,18 +2647,23 @@ cmd_build(){
   # mount one without a footer (see _avb_footer) — this is the step that
   # makes the image DSU-bootable at all. Opt out with --no-avb-footer when
   # the image is only ever direct-flashed alongside the shipped vbmeta.
-  # On-device builds keep going without the footer when Android's toolset
-  # cannot produce one (no python3 there): the direct-flash path they feed
-  # does not need it, and verify reports what is missing.
+  # On-device builds keep going without the footer when no signer can run
+  # there (the bedrock-avb package's prebuilt is missing): the direct-flash
+  # path they feed does not need it, and verify reports what is missing.
   if [ "$no_avb_footer" = 1 ]; then
     note "--no-avb-footer: DSU cannot boot this image on a stock-vbmeta device; direct flash with the shipped vbmeta still works"
   elif [ "$sparse" = 1 ]; then
-    warn "--sparse: skipping the AVB hashtree footer (avbtool needs a raw image) — a sparse image cannot DSU-boot; flash it directly instead"
+    warn "--sparse: skipping the AVB hashtree footer (the signer needs a raw image) — a sparse image cannot DSU-boot; flash it directly instead"
   else
     local frc=0
     _avb_footer "$img" "$TREE" || frc=$?
     if [ "$frc" != 0 ] && [ "$_on_device" != 1 ]; then
-      die "the image has no AVB hashtree footer, and DSU cannot boot it without one (see the messages above). Install the missing piece (usually: apt install python3-cryptography), or pass --no-avb-footer when this image is only ever direct-flashed with the shipped vbmeta"
+      die "the image has no AVB hashtree footer, and DSU cannot boot it without one (see the messages above). Install a C compiler so tools/bedrock-avb.c can build (or run make -C tools), or pass --no-avb-footer when this image is only ever direct-flashed with the shipped vbmeta"
+    fi
+    # the ceiling was checked before the footer; the tree + vbmeta + final
+    # block are part of the footprint a DSU install pays for, so re-check
+    if [ -n "$max_size_bytes" ] && [ "$(stat -c %s "$img")" -gt "$max_size_bytes" ]; then
+      die "the image with its AVB footer is $(stat -c %s "$img") bytes, over --max-size ${max_size_bytes} (the tree + vbmeta add ~1%). Rebuild with --no-odex and --no-bundle, a slightly larger ceiling, or --no-avb-footer when this image is only ever direct-flashed."
     fi
   fi
 
@@ -4264,47 +4269,65 @@ _label_image(){ # IMG LAYOUT TREE FSC DECLCTX
 # does not boot", with no message anywhere saying why, and it is why content
 # fixes never moved the needle: the image was never mounted at all.
 #
-# The footer is signed with the public AOSP test key (tools/avb-testkey.pem
-# — not a secret): an unlocked device accepts an unknown key on the
-# standalone path (fs_avb.cpp: allow_verification_error) and sets up
-# dm-verity from the image's own descriptor, which is self-consistent by
-# construction. A locked device only accepts the vendor's own key, so no
-# unsigned composer can DSU-boot there — that is by design, not fixable here.
-# Direct flashing keeps the alternative: the shipped vbmeta flashed with
+# The footer is produced by tools/bedrock-avb — a single freestanding C
+# file (no libc, no OpenSSL, no python: raw syscalls and its own RSA/SHA256,
+# the public AOSP AVB test key embedded) whose output is byte-identical to
+# AOSP's python avbtool for the same inputs. That is deliberate: it must run
+# on a PC with nothing but a C compiler, and inside a composed image, where
+# Android has neither python nor a compiler. The key is the public test pair
+# from external/avb/test/data/testkey_rsa2048.pem (exponent 65537 — libavb
+# hardcodes it, so any other test key silently produces unbootable images):
+# an unlocked device accepts an unknown key on the standalone path
+# (fs_avb.cpp: allow_verification_error) and sets up dm-verity from the
+# image's own descriptor, which is self-consistent by construction. A locked
+# device only accepts the vendor's own key, so no unsigned composer can
+# DSU-boot there — that is by design, not fixable here. Direct flashing keeps
+# the alternative: the shipped vbmeta flashed with
 # --disable-verity --disable-verification (bedrock-flash does), which makes
 # first-stage init skip standalone verification entirely.
-_avb_tool_path(){ # -> prints "avbtool<TAB>key" or nothing
+_avb_tool_path(){ # -> prints the path to a bedrock-avb binary, or ""
+  # 1. on PATH (user-compiled, like bedrock-dedup)
+  command -v bedrock-avb >/dev/null 2>&1 && { command -v bedrock-avb; return 0; }
   local script_dir d
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || script_dir=""
-  for d in "$script_dir/../tools" "/system/etc/bedrock/tools" "$BEDROCK_REPOS_DIR"/*/tools; do
-    if [ -n "$d" ] && [ -f "$d/avbtool.py" ] && [ -f "$d/avb-testkey.pem" ]; then
-      printf '%s\t%s\n' "$d/avbtool.py" "$d/avb-testkey.pem"
+  # 2. a checkout or a synced repo next to this script
+  for d in "$script_dir/../tools" "$BEDROCK_REPOS_DIR"/*/tools; do
+    [ -x "$d/bedrock-avb" ] && { printf '%s\n' "$d/bedrock-avb"; return 0; }
+  done
+  # 3. inside a composed image (the bedrock-avb package ships it there, for
+  #    on-device builds; Android has no python and no compiler, so a prebuilt
+  #    arm64 binary is the only thing that can run there)
+  [ -x "/system/etc/bedrock/tools/bedrock-avb" ] && { printf '%s\n' "/system/etc/bedrock/tools/bedrock-avb"; return 0; }
+  # 4. one auto-built by an earlier run (see below)
+  [ -x "$BEDROCK_HOME/tools/bedrock-avb" ] && { printf '%s\n' "$BEDROCK_HOME/tools/bedrock-avb"; return 0; }
+  # 5. build it from source (one freestanding C file, no dependencies: no
+  #    libc, no OpenSSL — the AOSP test key is embedded). Cached in
+  #    $BEDROCK_HOME/tools so a checkout without a compiler still works
+  #    afterwards.
+  for d in "$script_dir/../tools" "$BEDROCK_REPOS_DIR"/*/tools; do
+    if [ -f "$d/bedrock-avb.c" ] && command -v cc >/dev/null 2>&1; then
+      mkdir -p "$BEDROCK_HOME/tools" 2>/dev/null || return 0
+      if cc -O2 -static -nostdlib -no-pie -ffreestanding -fno-stack-protector \
+           -fno-builtin -o "$BEDROCK_HOME/tools/bedrock-avb" "$d/bedrock-avb.c" 2>/dev/null; then
+        say "built $BEDROCK_HOME/tools/bedrock-avb from $d/bedrock-avb.c (no dependencies)"
+        printf '%s\n' "$BEDROCK_HOME/tools/bedrock-avb"
+        return 0
+      fi
+      warn "could not compile bedrock-avb.c (is the C compiler sane?)"
       return 0
     fi
   done
   return 0
 }
 
-_avb_footer(){ # IMG TREE -> 0 ok, 1 skipped (tooling missing), 2 avbtool failed
+_avb_footer(){ # IMG TREE -> 0 ok, 1 skipped (tooling missing), 2 tool failed
   local img="$1" tree="$2"
-  local avbtool="" key="" toolpair
-  toolpair="$(_avb_tool_path)"
-  if [ -n "$toolpair" ]; then
-    avbtool="${toolpair%%$'\t'*}"; key="${toolpair##*$'\t'}"
-  fi
+  local avbtool; avbtool="$(_avb_tool_path)"
   if [ -z "$avbtool" ]; then
-    warn "tools/avbtool.py (or the synced repo's tools/) not found: the image ships WITHOUT an AVB hashtree footer"
-    warn "  DSU cannot boot a footer-less image on a device whose vbmeta still enforces verity"
-    warn "  (any stock device). Direct flash still works with the shipped vbmeta."
-    return 1
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    warn "python3 is missing: the image ships WITHOUT an AVB hashtree footer, and DSU cannot boot it"
-    return 1
-  fi
-  if ! python3 -c "import cryptography" >/dev/null 2>&1; then
-    warn "the python 'cryptography' module is missing (apt install python3-cryptography, or pip install cryptography):"
-    warn "  the image ships WITHOUT an AVB hashtree footer, and DSU cannot boot it on a stock device"
+    warn "bedrock-avb not found: the image ships WITHOUT an AVB hashtree footer"
+    warn "  it builds from tools/bedrock-avb.c with 'make -C tools' (or any C compiler;"
+    warn "  the build does that automatically when one is available). The bedrock-avb"
+    warn "  package ships a prebuilt into images for on-device builds."
     return 1
   fi
   # The build props travel into the vbmeta the way AOSP's do; the SPL prop is
@@ -4329,31 +4352,16 @@ _avb_footer(){ # IMG TREE -> 0 ok, 1 skipped (tooling missing), 2 avbtool failed
     [ -z "$v" ] && v="$(_prop_get_any ro.system.build.version.security_patch "${bps[@]}")"
     [ -n "$v" ] && props+=(--prop "com.android.build.system.security_patch:$v")
   fi
-  # Idempotent: rebuilding onto an already-footer-ed output must not stack a
-  # second footer behind the first — erase (which truncates back to the fs)
-  # and re-add over the current bytes.
-  if [ "$(tail -c 64 "$img" 2>/dev/null | head -c 4)" = "AVBf" ]; then
-    python3 "$avbtool" erase_footer --image "$img" >/dev/null 2>&1 || true
-  fi
-  local fsz ps i rc
+  local fsz rc=0
   fsz="$(stat -c %s "$img")"
-  # sha256 hashtree ≈ 0.8% + vbmeta + footer + alignment. A too-small
-  # estimate fails inside avbtool before anything is written, so retry a
-  # couple of times with more room rather than guess precisely.
-  ps=$(( (fsz + fsz/128 + 262144 + 4095) / 4096 * 4096 ))
-  for i in 1 2 3; do
-    if python3 "$avbtool" add_hashtree_footer \
-        --image "$img" --partition_size "$ps" --partition_name system \
-        --key "$key" --algorithm SHA256_RSA2048 --hash_algorithm sha256 \
-        --do_not_generate_fec \
-        ${props[@]+"${props[@]}"}; then
-      local newsz; newsz="$(stat -c %s "$img")"
-      say "AVB hashtree footer: $fsz -> $newsz bytes (tree+vbmeta+footer, AOSP test key) — DSU mounts the image as a standalone AVB image"
-      return 0
-    fi
-    ps=$(( ps + 262144 ))
-  done
-  warn "avbtool add_hashtree_footer failed: the image ships WITHOUT an AVB hashtree footer"
+  # the tool is idempotent (an existing footer is erased first) and sizes the
+  # result itself — no partition-size estimate, no retry loop
+  "$avbtool" sign --image "$img" ${props[@]+"${props[@]}"} || rc=$?
+  if [ "$rc" = 0 ]; then
+    say "AVB hashtree footer: $fsz -> $(stat -c %s "$img") bytes — DSU mounts the image as a standalone AVB image"
+    return 0
+  fi
+  warn "bedrock-avb sign failed (rc=$rc): the image ships WITHOUT an AVB hashtree footer"
   warn "  DSU cannot boot a footer-less image on a stock device; direct flash with the"
   warn "  shipped vbmeta (--disable-verity) still works"
   return 2
@@ -4556,13 +4564,14 @@ cmd_verify(){
   # the AVB hashtree footer every GSI carries: first-stage init mounts a DSU
   # system image as a standalone AVB image and refuses one without a footer
   # (see _avb_footer in the build for the full chain). The footer's magic sits
-  # at the start of the last 64 bytes of the file. On-device builds cannot
-  # produce one (no python3/avbtool on Android) — their direct-flash path does
-  # not need it, so that case reports as skipped instead of failed.
+  # at the start of the last 64 bytes of the file. On-device builds produce
+  # one when the bedrock-avb package's prebuilt is in the image; without it
+  # their direct-flash path does not need one, so that case reports as
+  # skipped instead of failed.
   if [ "$(tail -c 64 "$img" 2>/dev/null | head -c 4)" = "AVBf" ]; then
     checks+=("avb-footer")
   elif [ "${_on_device:-0}" = 1 ]; then
-    skipped+=("avb-footer(no avbtool on Android — direct-flash only; add the footer on a PC to DSU-boot this image)")
+    skipped+=("avb-footer(no bedrock-avb in the image — direct-flash only; select the bedrock-avb package or add the footer on a PC to DSU-boot this image)")
   else
     fail=1; warn "bootability: no AVB hashtree footer — DSU cannot mount this image (a stock-vbmeta device refuses it; only a direct flash with a --disable-verity vbmeta can boot it)"
   fi
@@ -4910,15 +4919,14 @@ cmd_doctor(){
   _chk 0 "simg2img (sparse GSIs)" simg2img
   _chk 0 "fuse2fs (mount/extract/verify)" fuse2fs
   _chk 0 "debugfs (extraction fallback)" debugfs
-  # AVB footer: DSU-bootability. avbtool is vendored in tools/; it needs
-  # python3 + the cryptography module to sign.
-  if command -v python3 >/dev/null 2>&1 && python3 -c "import cryptography" >/dev/null 2>&1 \
-     && [ -n "$(_avb_tool_path)" ]; then
-    printf '  ok      avbtool + cryptography (AVB hashtree footer — DSU)\n'
-    out+='{"check": "avbtool+cryptography (AVB footer)", "ok": true},'
+  # AVB footer: DSU-bootability. bedrock-avb is one C file in tools/; found
+  # prebuilt, on PATH, or buildable with any C compiler.
+  if [ -n "$(_avb_tool_path)" ]; then
+    printf '  ok      bedrock-avb (AVB hashtree footer — DSU)\n'
+    out+='{"check": "bedrock-avb (AVB footer)", "ok": true},'
   else
-    printf '  missing avb footer signing (python3, python cryptography module, tools/avbtool.py) — images build WITHOUT an AVB hashtree footer and DSU cannot boot them on a stock device\n'
-    out+='{"check": "avbtool+cryptography (AVB footer)", "ok": false},'
+    printf '  missing bedrock-avb (tools/bedrock-avb.c, needs any C compiler to build — or make -C tools) — images build WITHOUT an AVB hashtree footer and DSU cannot boot them on a stock device\n'
+    out+='{"check": "bedrock-avb (AVB footer)", "ok": false},'
   fi
   # image builders (any one)
   if command -v make_ext4fs >/dev/null 2>&1 || command -v mkfs.erofs >/dev/null 2>&1 \

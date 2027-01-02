@@ -82,15 +82,20 @@ and the device boots the original OS. From the outside that is exactly
 content fixes (labels, ownership, layout, size) never moved the needle: the
 image was never mounted at all. Every GSI you have ever DSU'd carries such a
 footer (AOSP appends one when it builds the image), and `bedrock build`
-appends one now too — vendored `tools/avbtool.py`, the public AOSP test key,
-a sha256 hashtree like the source GSI's, ~1.2% size overhead. On an unlocked
+appends one now too — `tools/bedrock-avb`, a single freestanding C file (no
+libc, no OpenSSL, no python — raw syscalls and its own RSA/SHA256), whose
+output is byte-identical to AOSP's python avbtool. It signs with the public
+AOSP AVB test key and a sha256 hashtree like the source GSI's, ~1.2% size
+overhead. On an unlocked
 device the test key is tolerated (`allow_verification_error` in
 `fs_mgr/libfs_avb/fs_avb.cpp`) and dm-verity runs off the image's own,
 self-consistent hashtree. On a **locked** device only the vendor's own key
 is accepted, so no unsigned composer can DSU-boot there — by design.
-(On-device builds cannot run avbtool — Android has no python3 — so they ship
-without the footer for their direct-flash path; add it on a PC to DSU-boot
-such an image, which `verify` reports as a skip.)
+(On-device builds sign through the prebuilt arm64 binary the `bedrock-avb`
+package ships into the image — Android has no python and no compiler, so a
+prebuilt is the only thing that can run there. Without that package,
+on-device builds ship without a footer for their direct-flash path, which
+`verify` reports as a skip.)
 
 **Direct flash: disable verified boot at flash time.** The footer's key is
 not the device vendor's, so a bootloader whose vbmeta hashtree-verifies the
